@@ -2,26 +2,21 @@
 
 Run from the repo root:  python -m pytest backend
 """
-import io
 import json
 import os
 import tempfile
 from datetime import datetime, timezone
 
 os.environ.setdefault("GROQ_API_KEY", "mock_groq_key_for_testing")
-os.environ["ENABLE_WORKER"] = "0"  # never spawn the background worker thread
 
 import httpx
 import pytest
-from fastapi import HTTPException
-from fastapi.testclient import TestClient
 
 import db
 import main
-from main import ReelExtraction
-from saved_parser import normalize_instagram_url, parse_saved_posts
+from main import ReelExtraction, PipelineError
+from saved_parser import normalize_instagram_url
 
-client = TestClient(main.app)
 REAL_NEAREST_CLUSTER = db.nearest_cluster  # every test stubs it; one test checks the real one
 REAL_CLAIM_NEXT_CLUSTER_JOB = getattr(db, "claim_next_cluster_job", None)  # same, for the cluster-job claim
 
@@ -30,12 +25,6 @@ LONG_TRANSCRIPT = " ".join(["word"] * 30)  # clears the 15-word silent-hook guar
 FAKE_VECTOR = [0.25] * 384  # same size as the saved_reels.embedding vector(384) column
 EXTRACTION = ReelExtraction(
     core_topic="Topic", key_takeaway="Takeaway", action_items=["a"], tools_or_resources=["b"])
-
-
-def fake_insert_reel(url, title, raw_transcript, post_caption, extracted_json, embedding=None, cluster=None):
-    return {"id": "id-1", "url": url, "title": title, "raw_transcript": raw_transcript,
-            "post_caption": post_caption, "extracted_json": extracted_json,
-            "created_at": "2026-06-06T00:00:00Z"}
 
 
 def raiser(exc):
@@ -128,7 +117,8 @@ def no_embedding_model(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_real_worker_db(monkeypatch):
     """The worker's heartbeat and cluster-job queue never reach the real DB in tests."""
-    monkeypatch.setattr(db, "heartbeat", lambda: None, raising=False)
+    monkeypatch.setattr(db, "get_client", raiser(AssertionError("unexpected database access")))
+    monkeypatch.setattr(db, "heartbeat", lambda: None)
     monkeypatch.setattr(db, "claim_next_cluster_job", lambda: None, raising=False)
     monkeypatch.setattr(db, "recover_stale_cluster_jobs", lambda stale_before: 0, raising=False)
     monkeypatch.setattr(db, "other_reels_with_url", lambda url, exclude_id: [], raising=False)
@@ -149,75 +139,17 @@ def pipeline(monkeypatch):
     monkeypatch.setattr(main, "extract_structured_json", lambda transcript, caption: EXTRACTION)
 
 
-@pytest.fixture
-def batch_job():
-    """Restore the in-memory batch tracker after the test."""
-    saved = dict(main.BATCH_JOB)
-    yield main.BATCH_JOB
-    main.BATCH_JOB.clear()
-    main.BATCH_JOB.update(saved)
-
-
-# ---------------------------------------------------------------- endpoints
-
-def test_health():
-    response = client.get("/health")
-    assert response.status_code == 200
-    assert response.json()["status"] == "ok"
-
-
-def test_cors_no_credentials():
-    r = client.options("/health", headers={
-        "Origin": "https://reels-transcriber.vercel.app",
-        "Access-Control-Request-Method": "GET",
-    })
-    # With allow_credentials=False, Starlette must not advertise credentials for a wildcard origin.
-    assert r.headers.get("access-control-allow-credentials") != "true", dict(r.headers)
-
-
-def test_extract_text(monkeypatch):
-    monkeypatch.setattr(main, "extract_structured_json", lambda transcript, caption: EXTRACTION)
-    monkeypatch.setattr(main.db, "insert_reel", fake_insert_reel)
-    response = client.post("/extract/text", json={
-        "title": "Test AI Video",
-        "transcript": "Let's build a transcription app with Python and React.",
-        "caption": "#coding #ai #python",
-    })
-    assert response.status_code == 200
-    data = response.json()
-    assert data["title"] == "Test AI Video"
-    assert data["extracted_json"]["core_topic"] == "Topic"
-
-
-def test_extract_url(monkeypatch, pipeline):
-    monkeypatch.setattr(main.db, "get_reel_by_url", lambda url: None)
-    monkeypatch.setattr(main.db, "insert_reel", fake_insert_reel)
-    r = client.post("/extract/url", json={"url": "https://www.instagram.com/reel/REGRESSION1/"})
-    assert r.status_code == 200, r.text
-    assert r.json()["extracted_json"]["core_topic"] == "Topic"
-    assert r.json()["status"] == "done"
-
-
-@pytest.mark.parametrize("status, title, error", [
-    ("pending", None, None),  # title is NULL for rows the iPhone Shortcut inserts over REST
-    ("failed", "Reel (Q)", "Meta blocking request"),
-])
-def test_extract_url_returns_unfinished_row(monkeypatch, status, title, error):
-    """A URL that is already queued or failed comes back as-is instead of a 500."""
-    monkeypatch.setattr(main.db, "get_reel_by_url", lambda url: {
-        "id": "row-q", "url": url, "title": title, "raw_transcript": "", "post_caption": None,
-        "extracted_json": {}, "created_at": "2026-10-10T00:00:00Z", "cluster": "Unclustered",
-        "status": status, "error": error})
-    r = client.post("/extract/url", json={"url": "https://www.instagram.com/reel/QUEUED1/"})
-    assert r.status_code == 200, r.text
-    assert r.json()["status"] == status
-    assert r.json()["error"] == error
-
-
-def test_extract_url_rejects_invalid_url():
-    response = client.post("/extract/url", json={"url": "https://google.com"})
-    assert response.status_code == 400
-    assert "Invalid Instagram Reel URL" in response.json()["detail"]
+def test_saved_resources_keep_actual_links_and_remove_invented_ones(monkeypatch):
+    from types import SimpleNamespace
+    payload = dict(core_topic="Templates", key_takeaway="A template library", action_items=[],
+                   tools_or_resources=["Tableau", "Tableau", "https://example.org/invented"])
+    def reply(**kwargs):
+        message = SimpleNamespace(content=json.dumps(payload))
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    monkeypatch.setattr(main.groq_client.chat.completions, "create", reply)
+    result = main.extract_structured_json("See https://example.org/a.", "https://example.org/a https://example.org/b")
+    assert result.tools_or_resources == ["Tableau", "https://example.org/a", "https://example.org/b"]
+    assert result.action_items == []
 
 
 def test_url_validation_helpers():
@@ -232,34 +164,6 @@ def test_url_validation_helpers():
     assert normalize_instagram_url("https://www.instagram.com/reel/C7xY9/?igsh=123&foo=bar") == "https://www.instagram.com/reel/C7xY9/"
     assert normalize_instagram_url("https://instagram.com/reels/abc-123?igsi=abc==") == "https://www.instagram.com/reel/abc-123/"
     assert normalize_instagram_url("https://www.instagram.com/p/ABC123_/?img_index=2") == "https://www.instagram.com/p/ABC123_/"
-
-
-def test_api_auth_token(monkeypatch):
-    monkeypatch.setattr(main, "API_AUTH_TOKEN", "super_secret_test_key")
-    monkeypatch.setattr(main, "extract_structured_json", lambda transcript, caption: EXTRACTION)
-    monkeypatch.setattr(main.db, "insert_reel", fake_insert_reel)
-    payload = {"title": "Test", "transcript": "a", "caption": "b"}
-
-    res = client.post("/extract/text", json=payload)
-    assert res.status_code == 401, res.text
-    assert "Unauthorized" in res.json()["detail"]
-
-    res = client.post("/extract/text", json=payload, headers={"X-API-Key": "wrong"})
-    assert res.status_code == 401, res.text
-
-    res = client.post("/extract/text", json=payload, headers={"X-API-Key": "super_secret_test_key"})
-    assert res.status_code == 200, res.text
-    assert res.json()["title"] == "Test"
-
-
-def test_delete_reel(monkeypatch):
-    calls = []
-    # First call: row exists (True); second: already gone (False -> 404)
-    monkeypatch.setattr(main.db, "delete_reel", lambda rid: (calls.append(rid), len(calls) == 1)[1])
-    r = client.delete("/reels/abc")
-    assert r.status_code == 200, r.text
-    assert r.json()["deleted"] == "abc"
-    assert client.delete("/reels/abc").status_code == 404
 
 
 def test_recompute_clusters(monkeypatch, embedding_model):
@@ -279,13 +183,7 @@ def test_recompute_clusters(monkeypatch, embedding_model):
         return [{"id": "a", "cluster": "Productivity"}, {"id": "b", "cluster": "Fitness"}]
     monkeypatch.setattr(main, "cluster_topics_semantically", fake_cluster)
 
-    r = client.post("/clusters/recompute")
-    assert r.status_code == 200, r.text
-    assert r.json()["status"] == "started"
-
-    job = client.get("/clusters/recompute/status").json()
-    assert job["status"] == "done", job
-    assert job["assigned"] == 2, job
+    assert main.recompute_clusters() == 2
     assert ("a", "Productivity") in applied
     assert ("c", None) in applied, "unextracted reel should be reset to Unclustered"
     assert [item["embedding"] for item in clustered] == [[0.1] * 384, FAKE_VECTOR], "stored vectors are reused"
@@ -339,31 +237,8 @@ def test_recompute_reclusters_reels_saved_while_it_ran(monkeypatch):
     monkeypatch.setattr(main, "cluster_topics_semantically", lambda items: [
         {"id": "a", "cluster": "Fitness"}, {"id": "b", "cluster": "Food"}])
 
-    main.run_cluster_recompute_task()
-    assert main.CLUSTER_JOB["status"] == "done", main.CLUSTER_JOB
+    assert main.recompute_clusters() == 2
     assert applied == {"a": "Fitness", "b": "Food", "near-a": "Fitness", "far": None}
-
-
-def test_recompute_is_claimed_before_the_job_starts(monkeypatch):
-    monkeypatch.setattr(main, "run_cluster_recompute_task", lambda: None)  # job never gets to run
-    monkeypatch.setitem(main.CLUSTER_JOB, "status", "idle")
-    assert client.post("/clusters/recompute").status_code == 200
-    assert client.post("/clusters/recompute").status_code == 409
-
-
-def test_hf_space_queues_urls_for_the_local_worker(monkeypatch):
-    saved = []
-    monkeypatch.setattr(main, "IS_HF_SPACE", True)
-    monkeypatch.setattr(main.db, "get_reel_by_url", lambda url: None)
-    monkeypatch.setattr(main.db, "insert_reel", lambda **row: saved.append(row) or {
-        "id": "q1", "url": row["url"], "extracted_json": {}, "status": row["status"]})
-    monkeypatch.setattr(main, "_run_pipeline", raiser(AssertionError("HF must not download reels")))
-
-    r = client.post("/extract/url", json={"url": "https://www.instagram.com/reel/HF1/?igsh=1"})
-    assert r.status_code == 200, r.text
-    assert r.json()["status"] == "pending"
-    assert saved[0]["url"] == "https://www.instagram.com/reel/HF1/"
-    assert saved[0]["source"] == "dashboard"
 
 
 def test_cluster_labels_are_balanced():
@@ -413,39 +288,20 @@ def test_embed_reel_drops_a_vector_the_database_cannot_store(monkeypatch):
     assert main.embed_reel({"core_topic": "AI"}) is None
 
 
-def test_every_save_path_stores_an_embedding(monkeypatch, pipeline, embedding_model):
-    saved = []
-
-    def record_insert(url, title, raw_transcript, post_caption, extracted_json, embedding=None, cluster=None):
-        saved.append(embedding)
-        return fake_insert_reel(url, title, raw_transcript, post_caption, extracted_json)
-
-    monkeypatch.setattr(main.db, "get_reel_by_url", lambda url: None)
-    monkeypatch.setattr(main.db, "insert_reel", record_insert)
-    monkeypatch.setattr(main.db, "claim_next_pending", lambda: {"id": "row1", "url": REEL_URL})
-    monkeypatch.setattr(main.db, "update_reel_result", lambda **kwargs: saved.append(kwargs["embedding"]))
-    monkeypatch.setattr(main.db, "mark_failed", raiser(AssertionError("should not be marked failed")))
-
-    assert client.post("/extract/url", json={"url": REEL_URL}).status_code == 200
-    assert client.post("/extract/text", json={"transcript": "hello there"}).status_code == 200
-    files = {"file": ("clip.mp3", io.BytesIO(b"audio"), "audio/mpeg")}
-    assert client.post("/extract/file", files=files).status_code == 200
-    assert main.worker_tick() is True
-    assert saved == [FAKE_VECTOR] * 4
+@pytest.mark.parametrize("fields", [{"url": REEL_URL}, {"audio_path": "a.mp3"}, {"raw_transcript": "hello"}])
+def test_every_save_path_stores_an_embedding(monkeypatch, pipeline, embedding_model, worker_events, fields):
+    monkeypatch.setattr(db, "download_audio", lambda _: b"audio")
+    queue_row(monkeypatch, id="r1", **fields)
+    main.worker_tick()
+    assert worker_events[0][0] == "done"
+    assert worker_events[0][1]["embedding"] == FAKE_VECTOR
 
 
-def test_reel_still_saves_when_embedding_fails(monkeypatch):
-    saved = {}
-
-    def record_insert(url, title, raw_transcript, post_caption, extracted_json, embedding=None, cluster=None):
-        saved["embedding"] = embedding
-        return fake_insert_reel(url, title, raw_transcript, post_caption, extracted_json)
-
-    monkeypatch.setattr(main, "extract_structured_json", lambda transcript, caption: EXTRACTION)
-    monkeypatch.setattr(main.db, "insert_reel", record_insert)
-    r = client.post("/extract/text", json={"transcript": "hello there"})
-    assert r.status_code == 200, r.text
-    assert saved == {"embedding": None}
+def test_reel_still_saves_when_embedding_fails(monkeypatch, pipeline, worker_events):
+    queue_row(monkeypatch, id="r1", raw_transcript="a short note")
+    main.worker_tick()
+    assert worker_events[0][0] == "done"
+    assert worker_events[0][1]["embedding"] is None
 
 
 def test_backfill_embeds_only_rows_with_content(monkeypatch, embedding_model):
@@ -485,7 +341,7 @@ def test_worker_tick_failure(monkeypatch):
     failed = {}
     monkeypatch.setattr(main.db, "claim_next_pending", lambda: {"id": "row2", "url": "https://www.instagram.com/reel/F/"})
     monkeypatch.setattr(main, "download_and_extract_audio",
-                        raiser(HTTPException(status_code=400, detail="Meta blocking request")))
+                        raiser(PipelineError(status_code=400, detail="Meta blocking request")))
     monkeypatch.setattr(main.db, "mark_failed",
                         lambda reel_id, error, status="failed": failed.update(id=reel_id, error=str(error), status=status))
     assert main.worker_tick() is True
@@ -512,7 +368,7 @@ def test_worker_retries_failed_transcription(monkeypatch, pipeline):
     events = []
     monkeypatch.setattr(main.db, "claim_next_pending", lambda: {"id": "row1", "url": REEL_URL, "attempt_count": 1})
     monkeypatch.setattr(main, "transcribe_audio",
-                        raiser(HTTPException(status_code=500, detail="Audio transcription failed: 429")))
+                        raiser(PipelineError(status_code=500, detail="Audio transcription failed: 429")))
     monkeypatch.setattr(main.db, "schedule_retry", lambda reel_id, error, when: events.append(("retry", reel_id)))
     monkeypatch.setattr(main.db, "update_reel_result", lambda **kwargs: events.append(("done", kwargs["reel_id"])))
     monkeypatch.setattr(main.db, "mark_failed", lambda *args, **kwargs: events.append(("failed", args[0])))
@@ -525,7 +381,7 @@ def test_worker_falls_back_to_caption_on_final_attempt(monkeypatch, pipeline):
     monkeypatch.setattr(main.db, "claim_next_pending",
                         lambda: {"id": "row1", "url": REEL_URL, "attempt_count": main.MAX_WORKER_ATTEMPTS})
     monkeypatch.setattr(main, "transcribe_audio",
-                        raiser(HTTPException(status_code=500, detail="Audio transcription failed: 413")))
+                        raiser(PipelineError(status_code=500, detail="Audio transcription failed: 413")))
     monkeypatch.setattr(main.db, "update_reel_result",
                         lambda **kwargs: saved.update(id=kwargs["reel_id"], transcript=kwargs["raw_transcript"]))
     assert main.worker_tick() is True
@@ -541,13 +397,23 @@ def test_run_worker_drain(monkeypatch):
     assert next(ticks, None) is None
 
 
+def test_drain_reports_an_unreadable_queue_without_a_healthy_checkin(monkeypatch):
+    beats = []
+    monkeypatch.setattr(db, "heartbeat", lambda: beats.append(1))
+    monkeypatch.setattr(db, "recover_stale_processing", lambda before: 0)
+    monkeypatch.setattr(db, "claim_next_pending", raiser(RuntimeError("read failed")))
+    with pytest.raises(RuntimeError, match="read failed"):
+        main.run_worker(drain=True)
+    assert not beats
+
+
 def test_worker_retry_policy(monkeypatch):
-    assert main.is_retryable_worker_error(HTTPException(status_code=429))
-    assert main.is_retryable_worker_error(HTTPException(status_code=503))
+    assert main.is_retryable_worker_error(PipelineError(status_code=429))
+    assert main.is_retryable_worker_error(PipelineError(status_code=503))
     assert main.is_retryable_worker_error(httpx.ConnectError("offline"))
-    assert not main.is_retryable_worker_error(HTTPException(status_code=400))
-    assert not main.is_retryable_worker_error(HTTPException(status_code=403))
-    assert not main.is_retryable_worker_error(HTTPException(status_code=415))
+    assert not main.is_retryable_worker_error(PipelineError(status_code=400))
+    assert not main.is_retryable_worker_error(PipelineError(status_code=403))
+    assert not main.is_retryable_worker_error(PipelineError(status_code=415))
     assert 27 <= main.retry_delay_seconds(1, .9) <= 33
     assert 108 <= main.retry_delay_seconds(2, .9) <= 132
 
@@ -581,7 +447,7 @@ def test_download_cleanup_on_failure(monkeypatch):
 
     monkeypatch.setattr(main.yt_dlp, "YoutubeDL", FailingYDL)
     try:
-        with pytest.raises(HTTPException) as excinfo:
+        with pytest.raises(PipelineError) as excinfo:
             main.download_and_extract_audio(f"https://www.instagram.com/reel/{reel_id}/")
         assert excinfo.value.status_code == 500
         assert "Mock download error" in excinfo.value.detail
@@ -592,93 +458,11 @@ def test_download_cleanup_on_failure(monkeypatch):
                 os.remove(path)
 
 
-# ---------------------------------------------------------------- bulk import
-
-def test_parse_saved_posts():
-    sample = [
-        {"label_values": [
-            {"label": "URL", "value": "https://www.instagram.com/reel/AAA/"},
-            {"label": "Caption", "value": "hello"},
-            {"label": "Title", "value": "T1"}]},
-        {"label_values": [
-            {"label": "URL", "value": "https://www.instagram.com/p/BBB/"},
-            {"label": "Caption", "value": "photo"}]},
-        {"label_values": [  # same reel saved to a second collection
-            {"label": "URL", "value": "https://www.instagram.com/reel/AAA/?igsh=xyz"}]},
-    ]
-    out = parse_saved_posts(sample)
-    assert len(out) == 1, out  # the /p/ photo post and the repeat are dropped
-    assert out[0] == {"url": "https://www.instagram.com/reel/AAA/", "caption": "hello", "title": "T1"}
-
-
-def test_batch_status_shape():
-    body = client.get("/extract/batch/status").json()
-    for key in ("status", "total", "done", "ok", "failed", "current", "errors"):
-        assert key in body, f"missing {key} in {body}"
-
-
-def test_batch_guard_409(monkeypatch, batch_job):
-    batch_job["status"] = "running"
-    monkeypatch.setattr(main, "update_batch_job_status", lambda: None)
-    files = {"file": ("saved_posts.json", io.BytesIO(b"[]"), "application/json")}
-    assert client.post("/extract/batch", files=files).status_code == 409
-
-
-def test_extract_batch(monkeypatch, batch_job):
-    table = FakeTable([{"url": "https://www.instagram.com/reel/BBB/"}])  # BBB already saved
-    monkeypatch.setattr(main.db, "get_client", fake_client(table))
-    upload = (
-        '[{"label_values": [{"label": "URL", "value": "https://www.instagram.com/reel/AAA/"}]},'
-        ' {"label_values": [{"label": "URL", "value": "https://www.instagram.com/reel/BBB/"}]}]'
-    )
-    files = {"file": ("saved_posts.json", io.BytesIO(upload.encode()), "application/json")}
-
-    r = client.post("/extract/batch", files=files)
-    assert r.status_code == 200, r.text
-    assert r.json() == {"started": True, "total": 2, "enqueued": 1, "existing": 1}
-    assert len(table.inserted) == 1
-    assert table.inserted[0]["url"] == "https://www.instagram.com/reel/AAA/"
-    assert table.inserted[0]["status"] == "pending"
-    assert table.inserted[0]["source"] == "batch"
-
-    status = client.get("/extract/batch/status").json()
-    assert (status["status"], status["total"], status["done"]) == ("running", 2, 1)
-
-    table.data.append({"url": "https://www.instagram.com/reel/AAA/", "status": "done"})  # worker finishes AAA
-    status = client.get("/extract/batch/status").json()
-    assert (status["status"], status["done"], status["ok"]) == ("done", 2, 2)
-
-
-def test_reimport_reports_real_statuses(monkeypatch, batch_job):
-    table = FakeTable([{"url": "https://www.instagram.com/reel/AAA/", "status": "failed", "error": "boom"}])
-    monkeypatch.setattr(main.db, "get_client", fake_client(table))
-    upload = b'[{"label_values": [{"label": "URL", "value": "https://www.instagram.com/reel/AAA/"}]}]'
-    files = {"file": ("saved_posts.json", io.BytesIO(upload), "application/json")}
-
-    r = client.post("/extract/batch", files=files)
-    assert r.json()["enqueued"] == 0
-    assert (batch_job["status"], batch_job["ok"], batch_job["failed"]) == ("done", 0, 1)
-
-
-@pytest.mark.parametrize("status", ["cookies_expired", "unsupported_format", "mystery"])
-def test_batch_terminal_statuses(monkeypatch, batch_job, status):
-    table = FakeTable()
-    table.in_ = lambda col, vals: FakeTable([{"url": "u", "status": status, "error": "boom"}])
-    monkeypatch.setattr(main.db, "get_client", fake_client(table))
-    batch_job.update({"status": "running", "urls": ["u"], "finished_at": None})
-
-    main.update_batch_job_status()
-    assert batch_job["status"] == "done"
-    assert batch_job["failed"] == 1
-    if status == "mystery":
-        assert "Unknown queue status: mystery" in batch_job["errors"][0]["detail"]
-
-
 # ---------------------------------------------------------------- data layer
 
-def test_row_to_record_handles_bad_json():
-    assert db.row_to_record({"id": "1", "extracted_json": "{not valid json"})["extracted_json"] == {}
-    assert db.row_to_record({"id": "2", "extracted_json": '{"core_topic": "x"}'})["extracted_json"] == {"core_topic": "x"}
+def test_extraction_handles_legacy_json():
+    assert db.extraction({"id": "1", "extracted_json": "{not valid json"}) == {}
+    assert db.extraction({"id": "2", "extracted_json": '{"core_topic": "x"}'}) == {"core_topic": "x"}
 
 
 def test_chunked_helper():
@@ -740,16 +524,6 @@ def test_db_queue_metadata_contract(monkeypatch):
     assert any(kind == "lt" and args[0] == "processing_started_at" for kind, args in query.calls)
 
 
-def test_insert_reel_stores_embedding_only_when_given(monkeypatch):
-    table = RecordingTable()
-    monkeypatch.setattr(db, "get_client", fake_client(table))
-    record = db.insert_reel("u", "t", "tr", "cap", {"core_topic": "x"}, embedding=[0.1, 0.2])
-    db.insert_reel("u2", "t", "tr", "cap", {"core_topic": "x"})
-    assert table.payloads[0]["embedding"] == [0.1, 0.2]
-    assert "embedding" not in table.payloads[1]
-    assert "embedding" not in record  # never leaks into the API record
-
-
 def test_update_reel_result_stores_embedding_only_when_given(monkeypatch):
     table = RecordingTable()
     monkeypatch.setattr(db, "get_client", fake_client(table))
@@ -789,6 +563,18 @@ def queue_row(monkeypatch, **row):
                                  "title": None, "attempt_count": 1, **row})
 
 
+@pytest.mark.parametrize("caption", ["", "Resources in the caption"])
+def test_short_speech_uses_only_the_caption_and_keeps_the_source(monkeypatch, worker_events, caption):
+    sent = []
+    monkeypatch.setattr(main, "download_and_extract_audio", lambda url: ("unused.mp3", caption, "Video by test"))
+    monkeypatch.setattr(main, "transcribe_audio", lambda _: "Outro Music")
+    monkeypatch.setattr(main, "extract_structured_json", lambda t, c: sent.append((t, c)) or EXTRACTION)
+    queue_row(monkeypatch, id="saved", url=REEL_URL, post_caption="Backup from export")
+    main.worker_tick()
+    assert sent == [("", caption or "Backup from export")]
+    assert worker_events[0][1]["raw_transcript"] == "Outro Music"
+
+
 def test_worker_processes_text_row(monkeypatch, pipeline, worker_events):
     seen = []
     monkeypatch.setattr(main, "extract_structured_json", lambda t, c: seen.append((t, c)) or EXTRACTION)
@@ -825,7 +611,7 @@ def test_worker_processes_audio_row_and_deletes_file(monkeypatch, pipeline, work
 
 def test_audio_row_keeps_file_when_transcription_fails(monkeypatch, pipeline, worker_events):
     monkeypatch.setattr(main.db, "download_audio", lambda path: b"audio", raising=False)
-    monkeypatch.setattr(main, "transcribe_audio", raiser(HTTPException(status_code=500, detail="x")))
+    monkeypatch.setattr(main, "transcribe_audio", raiser(PipelineError(status_code=500, detail="x")))
     queue_row(monkeypatch, id="a1", audio_path="a1.m4a")
 
     assert main.worker_tick() is True
@@ -843,6 +629,41 @@ def test_audio_row_without_speech_or_caption_fails(monkeypatch, pipeline, worker
 
 
 SHARED_URL = "https://www.instagram.com/reel/Z/?igsh=abc123"  # what the iPhone Shortcut stores
+
+
+@pytest.mark.parametrize("path", ["share/Ab12cD3e4", "share/reel/Ab12cD3e45/"])
+def test_phone_short_link_resolved_before_duplicate_check(monkeypatch, pipeline, worker_events, path):
+    requests, looked_up = [], []
+    def redirect(url, **kwargs):
+        requests.append(url)
+        assert not kwargs.get("follow_redirects")
+        return httpx.Response(302, headers={"Location": "/reel/Z/?igsh=tracking"})
+    monkeypatch.setattr(main.httpx, "get", redirect)
+    monkeypatch.setattr(db, "other_reels_with_url", lambda url, _: looked_up.append(url) or [])
+    queue_row(monkeypatch, id="s", url=f"https://www.instagram.com/{path}?igsh=tracking")
+    main.worker_tick()
+    assert requests == [f"https://www.instagram.com/{path.rstrip('/')}"]
+    assert looked_up == [REEL_URL]
+    assert worker_events[0][0] == "done" and worker_events[0][1]["url"] == REEL_URL
+
+
+@pytest.mark.parametrize("code, location, expected", [
+    (302, "https://other.test/reel/Z/", "failed"),
+    (302, "/accounts/login/", "cookies_expired"),
+    (429, "", "retry"),
+    (503, "", "retry"),
+])
+def test_short_link_never_downloads_unresolved_destinations(monkeypatch, worker_events, code, location, expected):
+    monkeypatch.setattr(main.httpx, "get", lambda *a, **kw: httpx.Response(code, headers={"location": location}))
+    queue_row(monkeypatch, id="s", url="https://www.instagram.com/share/Ab12cD3e4")
+    main.worker_tick()
+    [(kind, args)] = worker_events
+    assert (kind if kind == "retry" else args[-1]) == expected
+
+
+def test_lookalike_host_is_not_an_instagram_link():
+    for url in ["https://fakeinstagram.com/reel/x/", "https://evil.test/instagram.com/reel/Z/"]:
+        assert not main.is_valid_instagram_reel(url)
 
 
 def test_worker_saves_the_clean_url(monkeypatch, pipeline, worker_events):
@@ -979,7 +800,8 @@ def test_claim_next_cluster_job_returns_none_when_race_lost(monkeypatch):
 
 def test_url_cleanup_plan_fixes_links_and_keeps_one_copy_per_reel():
     import normalize_urls
-    reel = lambda rid, url, status, created: {"id": rid, "url": url, "status": status, "created_at": created}
+    def reel(rid, url, status, created):
+        return {"id": rid, "url": url, "status": status, "created_at": created}
     rows = [
         reel("a", "https://www.instagram.com/reel/A/?igsh=1", "done", "2026-01-01"),     # only copy: clean its link
         reel("b1", "https://www.instagram.com/reel/B/", "done", "2026-02-02"),

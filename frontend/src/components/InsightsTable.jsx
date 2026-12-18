@@ -1,10 +1,12 @@
+import { reelTitle, resourceNames } from '../source';
+import { Status } from './ReelCard';
 import { Trash2 } from 'lucide-react';
 import { formatDate } from '../formatDate';
 
 export default function InsightsTable({ reels, onSelect, handleDelete, relatedIds = new Set() }) {
   return (
     <div className="table-scroll">
-      <table className="insights-table glass">
+      <table className="insights-table">
         <thead>
           <tr>
             <th>Topic</th><th>Cluster</th><th>Key takeaway</th><th>Tools</th><th>Saved</th><th></th>
@@ -16,12 +18,13 @@ export default function InsightsTable({ reels, onSelect, handleDelete, relatedId
             return (
               <tr key={reel.id} onClick={() => onSelect(reel)}>
                 <td>
-                  {ej.core_topic || reel.title}
+                  <button className="card-title">{reelTitle(reel)}</button>
+                  <Status status={reel.status} />
                   {relatedIds.has(reel.id) && <span className="related-badge">Related</span>}
                 </td>
                 <td><span className="cluster-pill">{reel.cluster || 'Unclustered'}</span></td>
                 <td>{ej.key_takeaway}</td>
-                <td>{(ej.tools_or_resources || []).map((t, i) => (
+                <td>{resourceNames(reel).map((t, i) => (
                   <span className="tool-chip" key={i}>{t}</span>
                 ))}</td>
                 <td>{formatDate(reel.created_at) || '—'}</td>

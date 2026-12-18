@@ -7,21 +7,28 @@ Run from the repo root (back up first: python backend/export_reels.py):
 Safe to re-run: a clean library produces an empty plan.
 """
 import sys
+from typing import TypedDict
 
 import db
 import main  # noqa: F401  importing main loads .env and configures logging
 from saved_parser import normalize_instagram_url
 
 
-def plan(rows: list) -> dict:
+class Cleanup(TypedDict):
+    updates: list[tuple[str, str]]
+    duplicates: list[tuple[str, str, str]]
+
+
+def plan(rows: list[db.Row]) -> Cleanup:
     """{"updates": [(id, clean_url)], "duplicates": [(drop_id, keep_id, clean_url)]}.
 
     Per reel, the copy kept is a finished one if any, else the oldest; extra copies are duplicates."""
-    groups = {}
+    groups: dict[str, list[db.Row]] = {}
     for row in rows:
         if row.get("url"):
             groups.setdefault(normalize_instagram_url(row["url"]), []).append(row)
-    updates, duplicates = [], []
+    updates: list[tuple[str, str]] = []
+    duplicates: list[tuple[str, str, str]] = []
     for clean_url, copies in groups.items():
         keep = min(copies, key=lambda r: (r.get("status") != "done", r.get("created_at") or ""))
         duplicates += [(r["id"], keep["id"], clean_url) for r in copies if r is not keep]

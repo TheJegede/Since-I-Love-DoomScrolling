@@ -1,355 +1,64 @@
-# 🎬 Transcriber — Instagram Reels Knowledge Extractor
+# Transcriber
 
-> **$0/month** AI pipeline that turns Instagram Reels into structured, searchable knowledge.
+Share an Instagram Reel from your phone and find its links, transcript or takeaway later in [your library](https://reels-transcriber.vercel.app).
 
-[![Live Dashboard](https://img.shields.io/badge/Dashboard-reels--transcriber.vercel.app-blue?style=flat-square)](https://reels-transcriber.vercel.app)
-[![Backend API](https://img.shields.io/badge/API-HF%20Spaces-yellow?style=flat-square)](https://whoisluwah-transcriber.hf.space)
-[![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](#)
+## Everyday use
 
-Educational and tool-focused short-form videos are full of high-density, actionable information — but it's locked inside audio you can't search, copy, or organize. **Transcriber** fixes that. Share a Reel from your iPhone, and within ~30 seconds you get a fully transcribed, AI-summarized card in your personal knowledge dashboard with core topics, action items, tools, and key takeaways — all searchable and clustered by theme.
+1. Share to the iPhone Shortcut, or choose **Add** for a URL, audio file, pasted text or Instagram saved_posts.json export.
+2. Your PC checks for work every five minutes. Saves wait in Supabase while the PC is asleep. A large import may take several runs.
+3. Search for remembered words, a tool or an idea. Exact word results appear before related results. The first meaning search downloads a model to this browser.
+4. Open a result to read the source, follow links or check off steps. Checkmarks stay in this browser. **Filters** contains topics, tools, date order and manual topic regrouping. Choose **failed** to retry saves or **unsupported** to open posts without downloadable video.
 
----
+## How it runs
 
-## ✨ Features
+The signed-in dashboard and phone write to Supabase. The scheduled Python worker downloads Reels on a residential connection, transcribes audio using Groq Whisper, extracts structured information and updates the same row. The dashboard reads Supabase directly. No application server is required. The project targets free tiers and depends on their quotas.
 
-| Feature | Description |
-|---|---|
-| **URL Ingestion** | Paste any Instagram Reel URL and let the pipeline handle the rest |
-| **iPhone Shortcut** | Share directly from the Instagram app; Supabase queue + local worker process it silently |
-| **Bulk Import** | Upload Instagram's `saved_posts.json` export to batch-process hundreds of saved reels |
-| **File Upload** | Drag-and-drop an audio file if the scraper can't reach the reel |
-| **Text Paste** | Copy-paste a caption or transcript directly for LLM extraction |
-| **AI Extraction** | Groq Whisper transcribes audio; a Groq-hosted LLM (with automatic model fallback) extracts structured JSON insights |
-| **Clustering** | Emergent topic clustering groups your reels into themes automatically |
-| **Live Dashboard** | Filter by cluster, tool, date, or keyword — all in-memory, instant |
-| **Smart Search** | Search by meaning, not just exact words — the query is embedded in the browser and matched in Supabase (pgvector) |
-| **Delete** | Remove any reel from the dashboard and database in one click |
+## Local setup
 
----
+Use Python 3.11+, ffmpeg and ffprobe, and a Node version supported by the installed Vite release. Copy .env.example to .env at the repository root. Fill in the Groq and Supabase credentials. Only the trusted PC gets the service key. Keep browser cookies in backend/cookies.txt if Instagram requires sign-in.
 
-## 🏗️ Architecture
-
-```
-iPhone Shortcut ──► Supabase REST (pending row)
-                                │
-                    ┌───────────▼────────────┐
-                    │   local run_worker.py  │  ← residential IP required
-                    │  (drains queue items)  │      for Instagram scraping
-                    └───────────┬────────────┘
-                                │
-              yt-dlp → ffmpeg → Groq Whisper → Groq LLM → Supabase (done)
-                                │
-              ┌─────────────────▼─────────────────┐
-              │  React/Vite Dashboard (Vercel)     │
-              │  reads Supabase directly (anon)    │
-              │  writes via FastAPI backend (HF)   │
-              └───────────────────────────────────┘
-```
-
-### Components
-
-| Layer | Stack | Host |
-|---|---|---|
-| **Backend API** | Python 3.11 · FastAPI · Uvicorn | Hugging Face Spaces (free CPU Docker) |
-| **Worker** | `run_worker.py` (standalone, no server) | Your local machine |
-| **Frontend** | React 19 · Vite · supabase-js | Vercel (free hobby) |
-| **Database** | Supabase Postgres (`saved_reels` table) | Supabase (free tier) |
-| **Transcription** | Groq Whisper (`whisper-large-v3-turbo`) | Groq (free tier) |
-| **LLM** | Groq `openai/gpt-oss-120b` (configurable, with fallbacks) | Groq (free tier) |
-| **Scraping** | yt-dlp + ffmpeg + Instagram cookies | Local only |
-
-> ⚠️ Instagram blocks datacenter IPs. Reel downloads **must** run via the local worker on a residential machine — the HF backend handles all other API routes.
-
----
-
-## 📐 Data Schema
-
-Every processed reel produces a validated JSON payload:
-
-```json
-{
-  "core_topic": "string",
-  "key_takeaway": "string",
-  "action_items": ["string", "..."],
-  "tools_or_resources": ["string", "..."]
-}
-```
-
-Rows in Supabase also carry: `id` (UUID), `url`, `title`, `raw_transcript`, `post_caption`, `cluster`, `status`, `created_at`, `attempt_count`, `processing_started_at`, and `next_attempt_at`.
-
----
-
-## 🚀 Quick Start
-
-### Prerequisites
-
-- **Python 3.11+** and **Node.js 18+**
-- **ffmpeg** on your PATH (Windows: `winget install Gyan.FFmpeg`, then add the `bin/` folder to PATH)
-- A free [Groq](https://console.groq.com) API key
-- A free [Supabase](https://supabase.com) project with the `saved_reels` table (see [Database Setup](#database-setup))
-
-### 1. Clone the repo
-
-```bash
-git clone https://github.com/TheJegede/Since-I-Love-DoomScrolling.git
-cd Since-I-Love-DoomScrolling
-```
-
-### 2. Backend setup
+From PowerShell in the project root, choose either scheduled or interactive processing. Both use the same queue.
 
 ```powershell
-# Create and populate root .env
-cp .env.example .env   # then fill in your keys (see Config section)
+# Install once, then register the hidden five-minute task
+./backend/run_local.ps1 -SetupOnly
+./backend/schedule_worker.ps1
 
-# Install deps + start the FastAPI server (port 8000) with auto-reload
-backend/run_local.ps1
+# Alternatively, install and run in the foreground
+./backend/run_local.ps1
 ```
 
-Or manually:
+For the dashboard, copy frontend/.env.example to frontend/.env.local and use the Supabase URL and public key. Set those same two values in Vercel. Pushing main deploys the frontend.
 
 ```powershell
-cd backend
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn main:app --host 127.0.0.1 --port 8000 --reload
+Set-Location frontend
+npm ci
+npm run dev
 ```
 
-### 3. Local worker (for iPhone Shortcut / queue processing)
+## Supabase prerequisites
+
+This checkout expects an existing project. The [migration SQL](docs/sql/supabase-only.sql) extends an existing saved_reels table. It is not a standalone installer. Keep production schema changes in the Supabase SQL Editor.
+
+- saved_reels stores the URL, title, source, transcript, caption, extraction, creation date, status, error, audio path, cluster, retry metadata and a 384-dimensional search vector. Use unique IDs with a database default and a unique URL. See the [search function](docs/superpowers/specs/2026-10-10-semantic-search-design.md#database-supabase-sql-editor--run-by-hand-before-deploying-code).
+- Set up one owner with email link sign-in, allowed redirect URLs and owner-only access to the library, cluster_jobs, worker_status and the private audio-uploads bucket. Confirm that a signed-out request sees zero rows. For an existing library with the old public read policy, use the [separate privacy change](docs/sql/private-library.sql) after verifying owner access and the Shortcut headers.
+- The iPhone Shortcut only needs to insert a pending Instagram URL. In Get Contents of URL, POST to the project REST endpoint /rest/v1/saved_reels with the public apikey, JSON content type and Prefer set to return=minimal. Supply url, status pending, source share and an empty extracted_json object. Never use the service key. Test a share before changing permissions.
+
+## Checks and recovery
 
 ```powershell
-# In a separate terminal — drains pending Supabase rows
-python backend/run_worker.py
+# From the repository root
+./backend/.venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
+./backend/.venv/Scripts/python.exe -m pytest backend
+./backend/.venv/Scripts/python.exe -m ruff check backend
+./backend/.venv/Scripts/python.exe -m mypy --strict backend --exclude 'test_pipeline|\.venv'
+./backend/.venv/Scripts/python.exe backend/check_queue.py
+Set-Location frontend
+npm test
+npm run lint
+npm run build
 ```
 
-### 4. Frontend setup
+If saves stop moving, check Task Scheduler for InstagramTranscriberQueueDrainer and compare the last run with the worker check-in. A failed drain exits with an error. The latest caught drain failure is recorded in backend/last-worker-error.log. Refresh expired cookies before retrying. For an unsupported post, paste the caption instead.
 
-```powershell
-cd frontend
-cp .env.example .env.local   # fill in VITE_SUPABASE_URL + VITE_SUPABASE_ANON_KEY
-npm install
-npm run dev                  # opens http://localhost:5173
-```
-
----
-
-## ⚙️ Configuration
-
-### Backend (`backend/.env` or root `.env`)
-
-| Variable | Description |
-|---|---|
-| `GROQ_API_KEY` | Your Groq API key |
-| `SUPABASE_URL` | Supabase project URL (e.g. `https://xxx.supabase.co`) |
-| `SUPABASE_SERVICE_KEY` | Supabase **service role** key (`sb_secret_…`) — never expose to browser |
-| `ENABLE_WORKER` | Set to `0` to disable the background worker thread inside FastAPI |
-| `WORKER_STALE_MINUTES` | Recover abandoned processing claims older than this many minutes on startup (default: `30`) |
-
-### Frontend (`frontend/.env.local`)
-
-| Variable | Description |
-|---|---|
-| `VITE_SUPABASE_URL` | Same Supabase project URL |
-| `VITE_SUPABASE_ANON_KEY` | Supabase **anon/publishable** key (`sb_publishable_…`) — safe for browser |
-| `VITE_API_URL` | Backend URL (e.g. `https://whoisluwah-transcriber.hf.space`). Omit locally — defaults to `http://localhost:8000` |
-
----
-
-## 🗄️ Database Setup
-
-Run the following in your Supabase SQL Editor to create the table and required policies:
-
-```sql
--- Create table
-CREATE TABLE IF NOT EXISTS saved_reels (
-  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  url         TEXT UNIQUE,
-  title       TEXT,
-  raw_transcript TEXT,
-  post_caption   TEXT,
-  extracted_json TEXT,
-  cluster        TEXT,
-  status         TEXT DEFAULT 'done',
-  created_at     TIMESTAMPTZ DEFAULT now()
-);
-
--- Allow anonymous reads (dashboard)
-CREATE POLICY "anon select" ON saved_reels FOR SELECT TO anon USING (true);
-
--- Allow anonymous inserts (iPhone Shortcut via REST - restricted to pending reels only)
-CREATE POLICY "anon insert" ON saved_reels FOR INSERT TO anon 
-WITH CHECK (
-  status = 'pending' 
-  AND url LIKE 'https://%instagram.com/reel/%'
-);
-
--- Enable RLS
-ALTER TABLE saved_reels ENABLE ROW LEVEL SECURITY;
-
--- Worker recovery/retry metadata (run this on existing installations)
-ALTER TABLE public.saved_reels
-  ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS processing_started_at TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ;
-
-CREATE INDEX IF NOT EXISTS saved_reels_queue_ready_idx
-  ON public.saved_reels (status, next_attempt_at, created_at);
-```
-
----
-
-## 📱 iPhone Shortcut Setup
-
-The Shortcut lets you share any Reel directly from the Instagram app to your dashboard:
-
-1. In the Shortcuts app, create a new shortcut triggered by the **Share Sheet** (filter: URLs).
-2. Add a **"Get contents of URL"** action:
-   - **URL:** `https://<your-supabase-project>.supabase.co/rest/v1/saved_reels`
-   - **Method:** POST
-   - **Headers:** `apikey: <anon key>`, `Content-Type: application/json`, `Prefer: return=minimal`
-   - **Body (JSON):** `{ "url": <URLs variable>, "status": "pending" }`
-3. The row lands in Supabase; your local `run_worker.py` picks it up and processes it within ~30 seconds.
-
-> ⚠️ HF Spaces cold-starts take 30–60 seconds. If the Shortcut times out on first share after a period of inactivity, just try again.
-
----
-
-## 🔌 API Reference
-
-Base URL (local): `http://localhost:8000` · (production): `https://whoisluwah-transcriber.hf.space`
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/health` | Health check — used by the frontend to detect cold starts |
-| `DELETE` | `/reels/{id}` | Delete a reel |
-| `POST` | `/extract/url` | Full pipeline: download → transcribe → extract → save |
-| `POST` | `/extract/file` | Skip download; transcribe an uploaded audio file |
-| `POST` | `/extract/text` | Skip download + transcription; run LLM on pasted text |
-| `POST` | `/extract/batch` | Upload `saved_posts.json`; inserts rows as `pending` for worker |
-| `GET` | `/extract/batch/status` | Poll active batch job progress |
-| `POST` | `/reels/{id}/retry` | Requeue a failed reel for the worker |
-| `POST` | `/clusters/recompute` | Regroup all reels into topic clusters in the background (local embeddings + one LLM call to name them) |
-| `GET` | `/clusters/recompute/status` | Poll the recompute job |
-
----
-
-## 🛠️ Developer Commands
-
-```powershell
-# --- Backend ---
-
-# Start dev server (sets up venv, installs deps, watches for changes)
-backend/run_local.ps1
-
-# Run standalone worker only (no HTTP server)
-python backend/run_worker.py
-
-# Explicit yt-dlp maintenance (never runs automatically at worker startup)
-.\backend\.venv\Scripts\python.exe -m pip install --upgrade yt-dlp
-
-# Run all pipeline tests (mocked — no real API keys or DB needed)
-python -m pytest backend    # needs: pip install -r backend/requirements-dev.txt
-
-# Inspect the Supabase queue (pending/failed rows)
-python backend/check_queue.py
-python backend/backfill_embeddings.py
-
-# --- Frontend ---
-
-cd frontend
-npm run dev       # Vite dev server (http://localhost:5173)
-npm run build     # Production build
-npm run lint      # ESLint
-npm run preview   # Serve production build locally
-```
-
----
-
-## 🚢 Deployment
-
-### Backend → Hugging Face Spaces
-
-The backend ships as a Docker container. Hugging Face uses port **7860** (not 8000).
-
-```bash
-# Push backend to HF Spaces via git subtree
-git subtree push --prefix=backend hf main
-```
-
-Set these secrets in your HF Space settings: `GROQ_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`.
-
-Also upload `backend/cookies.txt` (your Instagram session cookies) as a Space secret or file — required for IG scraping. Re-export when Instagram returns 403 errors.
-
-### Frontend → Vercel
-
-```bash
-cd frontend
-npx vercel --prod
-```
-
-Set these env vars in your Vercel project dashboard:
-- `VITE_SUPABASE_URL`
-- `VITE_SUPABASE_ANON_KEY`
-- `VITE_API_URL` (point to your HF Space URL)
-
----
-
-## 🐛 Known Gotchas
-
-| Issue | Resolution |
-|---|---|
-| **ffmpeg not found** | Add the ffmpeg `bin/` directory to PATH before running uvicorn/worker |
-| **Instagram 403 errors** | Re-export `cookies.txt` from your browser and replace `backend/cookies.txt` |
-| **HF Space cold start** | First request after idle takes 30–60s — retry if the Shortcut times out |
-| **Supabase rejects service key from PowerShell** | Use `python backend/db.py` / Python scripts for admin queries, not raw PowerShell REST calls |
-| **New reel shows as Unclustered** | No similar reel had a cluster yet — run "Recompute clusters" from the dashboard |
-| **DNS resolution failures (`*.supabase.co`)** | Set your network DNS to `1.1.1.1` / `8.8.8.8` |
-
----
-
-## 📁 Project Structure
-
-```
-Transcriber/
-├── backend/
-│   ├── main.py              # FastAPI app + full pipeline logic
-│   ├── db.py                # Supabase data layer (all DB ops)
-│   ├── run_worker.py        # Standalone queue worker
-│   ├── saved_parser.py      # Instagram saved_posts.json parser
-│   ├── check_queue.py       # Queue diagnostic tool
-│   ├── backfill_embeddings.py  # Fingerprint reels missing a search embedding
-│   ├── test_pipeline.py     # Pytest suite (mocked)
-│   ├── run_local.ps1        # Dev startup script (Windows)
-│   ├── Dockerfile           # HF Spaces container
-│   └── requirements.txt
-├── frontend/
-│   ├── src/
-│   │   ├── App.jsx          # App shell: data loading, filters, layout
-│   │   ├── components/      # IngestionPanel, ReelModal, ReelCard, InsightsTable, Skeletons
-│   │   ├── api.js           # Backend base URL + authenticated fetch
-│   │   ├── supabaseClient.js
-│   │   ├── App.css
-│   │   └── index.css
-│   ├── package.json
-│   └── vite.config.js
-├── CLAUDE.md                # Architecture reference for AI agents
-├── MEMORY.md                # Session log / decision log
-├── prd.md                   # Product Requirements Document
-└── README.md
-```
-
----
-
-## 🤝 Contributing
-
-This is a personal knowledge management tool but PRs and issues are welcome. Before contributing:
-
-1. Run `python -m pytest backend` — all tests must pass.
-2. Run `cd frontend && npm run lint && npm run build` — must be clean.
-3. Keep `backend/main.py`'s `guard_silent_hook` behavior intact (prevents hallucinated summaries on music-only reels).
-
----
-
-## 📄 License
-
-MIT — do whatever you want, just don't blame me if Instagram blocks your cookies.
+Use backend/export_reels.py for a private backup before maintenance. backend/normalize_urls.py defaults to a dry run. backend/backfill_embeddings.py writes missing vectors. These tools access the configured database. Tests use local substitutes.

@@ -60,6 +60,4 @@ create policy "owner audio uploads" on storage.objects for all to authenticated
 -- drop policy if exists "owner all reels" on public.saved_reels;
 -- drop function if exists public.is_owner();
 
--- ============================================================ Task 9: remove anonymous read (after the soak)
--- drop policy "anon read reels" on public.saved_reels;
--- Rollback: re-create it exactly as recorded in docs/sql/policies-before-supabase-only.md.
+-- Task 9 is separate. See private-library.sql for the existing library.

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 
 const queueBulk = vi.hoisted(() => vi.fn());
 vi.mock('../queue', async (importOriginal) => ({ ...(await importOriginal()), queueBulk }));
@@ -10,6 +10,14 @@ const baseProps = { reels: [], onIngested: vi.fn(), onError: vi.fn(), onBatchQue
 const reel = (id, status) => ({ id, url: `https://www.instagram.com/reel/${id}/`, status });
 
 describe('IngestionPanel', () => {
+  it('preserves the transcript draft when switching between input methods', () => {
+    render(<IngestionPanel {...baseProps} />);
+    fireEvent.click(screen.getByText(/Transcript text/i));
+    fireEvent.change(screen.getByLabelText('Transcript'), { target: { value: 'A useful note' } });
+    fireEvent.click(screen.getByText(/Audio file/i));
+    fireEvent.click(screen.getByText(/Transcript text/i));
+    expect(screen.getByLabelText('Transcript')).toHaveValue('A useful note');
+  });
   it('renders all four mode tabs', () => {
     render(<IngestionPanel {...baseProps} />);
     expect(screen.getByText(/Reel URL/i)).toBeInTheDocument();
@@ -36,7 +44,7 @@ describe('IngestionPanel', () => {
     fireEvent.click(screen.getByText(/Bulk Import/i));
     const file = new File(['[]'], 'saved_posts.json', { type: 'application/json' });
     fireEvent.change(document.querySelector('input[type="file"]'), { target: { files: [file] } });
-    fireEvent.click(screen.getByRole('button', { name: 'START BULK IMPORT' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start bulk import' }));
 
     rerender(<IngestionPanel {...baseProps} onBatchQueued={onBatchQueued} reels={[reel('A', 'done'), reel('B', 'failed'), reel('C', 'pending')]} />);
     expect(await screen.findByText('Running — 2/3 · ok 1 · failed 1')).toBeInTheDocument();
@@ -53,7 +61,7 @@ describe('IngestionPanel', () => {
     fireEvent.click(screen.getByText(/Bulk Import/i));
     const file = new File(['{oops'], 'saved_posts.json', { type: 'application/json' });
     fireEvent.change(document.querySelector('input[type="file"]'), { target: { files: [file] } });
-    fireEvent.click(screen.getByRole('button', { name: 'START BULK IMPORT' }));
-    await vi.waitFor(() => expect(onError).toHaveBeenCalledWith('Could not parse uploaded JSON.'));
+    fireEvent.click(screen.getByRole('button', { name: 'Start bulk import' }));
+    await waitFor(() => expect(onError).toHaveBeenCalledWith('Could not parse uploaded JSON.'));
   });
 });

@@ -23,6 +23,14 @@ beforeEach(() => {
 });
 
 describe('queue', () => {
+  it('opens the successful phone share when an older failed copy holds the clean URL', async () => {
+    const url = 'https://www.instagram.com/reel/ABC/';
+    reels().push({ id: 'failed', url, status: 'failed' },
+      { id: 'saved', url: url + '?igsh=phone', status: 'done', extracted_json: {} });
+    expect((await queueReelUrl(url, reels())).id).toBe('saved');
+    expect(reels()).toHaveLength(2);
+  });
+
   it('queueReelUrl returns the saved row instead of inserting a duplicate', async () => {
     reels().push({ id: 'old', url: 'https://www.instagram.com/reel/ABC/', status: 'done', extracted_json: {} });
     const record = await queueReelUrl('https://instagram.com/reels/ABC/?igsh=9');

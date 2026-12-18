@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Clapperboard } from 'lucide-react';
+import { Bookmark } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 
 // A failed sign-in link (expired, already used) lands here with the reason in the URL;
@@ -36,25 +36,21 @@ export default function Login() {
 
   return (
     <main className="login-shell">
-      <section className="glass login-panel">
-        <div className="logo-container">
-          <Clapperboard className="logo-icon" size={32} />
-          <h1 className="logo-text">REEL TRANSCRIBER</h1>
-        </div>
+      <section className="login-panel">
+        <h1 className="brand"><Bookmark size={21} fill="currentColor" /> Transcriber</h1>
         <p className="login-copy">Sign in with a link sent to your email.</p>
         <form className="form-stack" onSubmit={handleSubmit}>
-          <label className="control-label" htmlFor="login-email">Email</label>
+          <label htmlFor="login-email">Email</label>
           <input
             id="login-email"
             type="email"
-            className="url-input field"
             autoComplete="email"
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             disabled={status === 'sending'}
           />
-          <button type="submit" className="btn-primary" disabled={status === 'sending' || !email.trim()}>
+          <button type="submit" className="primary" disabled={status === 'sending' || !email.trim()}>
             {status === 'sending' ? 'Sending…' : 'Send sign-in link'}
           </button>
         </form>

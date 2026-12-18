@@ -43,12 +43,16 @@ export function createFakeSupabase({ getTable } = {}) {
       const count = data.length;
       if (q.range) data = data.slice(q.range[0], q.range[1] + 1);
       if (q.limit != null) data = data.slice(0, q.limit);
+      if (q.cols && q.cols !== '*') {
+        const columns = q.cols.split(',').map(c => c.trim());
+        data = data.map(r => Object.fromEntries(columns.filter(c => c in r).map(c => [c, r[c]])));
+      }
       if (q.mode === 'single') return data.length === 1 ? { data: data[0], error: null } : { data: null, error: { message: 'expected one row' } };
       if (q.mode === 'maybeSingle') return { data: data[0] ?? null, error: null };
       return { data: q.wantRows ? data : null, error: null, count };
     };
     const builder = {
-      select: chain('select', () => { q.wantRows = true; }),
+      select: chain('select', cols => { q.wantRows = true; q.cols = cols; }),
       insert: chain('insert', (payload) => Object.assign(q, { op: 'insert', payload, wantRows: false })),
       update: chain('update', (payload) => Object.assign(q, { op: 'update', payload, wantRows: false })),
       delete: chain('delete', () => Object.assign(q, { op: 'delete', wantRows: false })),

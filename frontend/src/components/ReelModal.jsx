@@ -1,193 +1,117 @@
-import { useState } from 'react';
-import {
-  X, ExternalLink, RefreshCw, Trash2, Copy, Check, FileAudio, Info, ChevronDown,
-} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowUpRight, Check, Copy, Trash2, X } from 'lucide-react';
+import { reelTitle, resourceNames, sourceReferences } from '../source';
+import { supabase } from '../supabaseClient';
 import { formatDate } from '../formatDate';
 
-const FAILURE_BANNERS = {
-  cookies_expired: { tone: 'warning', title: 'Authentication Required' },
-  unsupported_format: { tone: 'info', title: 'Unsupported Format' },
-};
-const DEFAULT_FAILURE_BANNER = { tone: 'danger', title: 'Extraction Failed' };
+function CopyButton({ text }) {
+  const [feedback, setFeedback] = useState('');
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = setTimeout(() => setFeedback(''), 1800);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setFeedback('Copied');
+    } catch {
+      setFeedback('Copy failed');
+    }
+  }
+  return <button className="icon" aria-label={feedback || 'Copy ' + text} title="Copy" onClick={copy}>
+    {feedback === 'Copied' ? <Check size={16} /> : <Copy size={16} />}
+    {feedback && <span role="status" className="feedback">{feedback}</span>}
+  </button>;
+}
 
-export default function ReelModal({
-  reel,
-  onClose,
-  checkedActions,
-  toggleCheckAction,
-  handleDelete,
-  onRetry,
-}) {
-  const [isTranscriptOpen, setIsTranscriptOpen] = useState(false);
-  const [isCaptionOpen, setIsCaptionOpen] = useState(false);
-  const [copiedText, setCopiedText] = useState(null); // key of the item just copied
+function Source({ reel }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    if (!supabase || error) return;
+    let active = true;
+    async function load() {
+      try {
+        const result = await supabase.from('saved_reels').select('raw_transcript, post_caption').eq('id', reel.id).single();
+        if (result.error) throw result.error;
+        if (active) setData(result.data);
+      } catch {
+        if (active) setError(true);
+      }
+    }
+    load();
+    return () => { active = false; };
+  }, [reel.id, error]);
+  if (error) return <p role="alert">Could not load the source. <button onClick={() => setError(false)}>Retry</button></p>;
+  const { raw_transcript: transcript, post_caption: caption } = data || reel;
+  const links = sourceReferences(caption, transcript);
+  const showCaption = caption && (!transcript || transcript.trim().split(/\s+/).length < 15 || /^\s*\d+[.)]/m.test(caption));
+  return <>
+    {links.length > 0 && <section><h3>Links from the source</h3>
+      {links.map(url => <div className="detail-row" key={url}>
+        <a href={url} target="_blank" rel="noreferrer">{url}</a><CopyButton text={url} />
+      </div>)}
+    </section>}
+    {showCaption && <section><h3>Caption</h3><p className="source-text">{caption}</p></section>}
+    {caption && !showCaption && <details><summary>Caption</summary><p>{caption}</p></details>}
+    {transcript && <details><summary>Transcript</summary><p>{transcript}</p></details>}
+    {!data && supabase && <p role="status">Loading source…</p>}
+  </>;
+}
 
-  const handleCopy = (text, key) => {
-    navigator.clipboard.writeText(text);
-    setCopiedText(key);
-    setTimeout(() => setCopiedText(null), 1500);
-  };
-
-  const details = reel.extracted_json || {};
-  const failure = FAILURE_BANNERS[reel.status] || DEFAULT_FAILURE_BANNER;
+export default function ReelModal({ reel, onClose, checkedActions, toggleCheckAction, handleDelete, onRetry, notice }) {
+  const dialog = useRef(null);
+  useEffect(() => {
+    const el = dialog.current;
+    el.showModal?.();
+    return () => el.close?.();
+  }, []);
+  const { core_topic, key_takeaway, action_items = [] } = reel.extracted_json || {};
+  const tools = resourceNames(reel);
+  const done = !reel.status || reel.status === 'done';
+  const waiting = ['pending', 'processing'].includes(reel.status);
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="glass modal-content" onClick={(e) => e.stopPropagation()}>
-        <button className="modal-close" onClick={onClose}>
-          <X size={24} />
-        </button>
-
-        <div className="modal-header-meta">
-          <span className="card-topic-badge modal-topic-badge">
-            {(details.core_topic || 'REEL').toUpperCase()}
-          </span>
-          <span className="modal-processed-on">
-            Processed on {formatDate(reel.created_at)}
-          </span>
-          {reel.url && (
-            <a
-              href={reel.url}
-              target="_blank"
-              rel="noreferrer"
-              className="alt-input-btn modal-meta-btn"
-            >
-              View Original <ExternalLink size={14} />
-            </a>
-          )}
-          <button
-            className="alt-input-btn delete-btn modal-meta-btn"
-            onClick={(e) => handleDelete(reel.id, e)}
-          >
-            Delete <Trash2 size={14} />
-          </button>
+    <dialog ref={dialog} className="modal-overlay" role="dialog" aria-labelledby="detail-title"
+      onCancel={onClose} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal-content">
+        <div className="spread">
+          <span>{formatDate(reel.created_at)}</span>
+          <button className="icon modal-close" aria-label="Close" onClick={onClose}><X size={20} /></button>
         </div>
-
-        <h2 className="modal-title">{reel.title || "Extracted Insights"}</h2>
-
-        {reel.status && reel.status !== 'done' && (
-          <div className="modal-section">
-            {['pending', 'processing'].includes(reel.status) ? (
-              <div className="status-banner status-banner--queue">
-                <span className="status-banner-title">
-                  {reel.status === 'processing' ? 'Processing Reel' : 'In Ingestion Queue'}
-                </span>
-                <p className="status-banner-text">
-                  {reel.status === 'processing'
-                    ? 'The local worker is currently transcribing and extracting insights for this Reel. Please wait a moment...'
-                    : 'This Reel is waiting in the queue to be processed. The local queue worker will pick it up shortly.'}
-                </p>
-              </div>
-            ) : (
-              <div className={`status-banner status-banner--${failure.tone}`}>
-                <span className="status-banner-title">{failure.title}</span>
-                <p className="status-banner-text">{reel.error || 'An unknown error occurred during pipeline execution.'}</p>
-                {onRetry && (
-                  <button className="alt-input-btn status-banner-retry" onClick={(e) => onRetry(reel.id, e)}>
-                    <RefreshCw size={14} /> Retry extraction
-                  </button>
-                )}
-                {reel.status === 'cookies_expired' && (
-                  <div className="status-banner-help">
-                    <strong>How to fix:</strong> Log into Instagram in your browser, export your session cookies to <code>cookies.txt</code> using a browser extension, and save it at <code>backend/cookies.txt</code>.
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {details.key_takeaway && (
-          <div className="modal-section">
-            <div className="takeaway-banner">
-              <span className="takeaway-label">
-                Core Key Takeaway
-              </span>
-              {details.key_takeaway}
-            </div>
-          </div>
-        )}
-
-        {details.action_items && details.action_items.length > 0 && (
-          <div className="modal-section">
-            <h3 className="modal-section-title">Action Plan / Steps</h3>
-            <div className="action-items-list">
-              {details.action_items.map((item, index) => {
-                const checkKey = `${reel.id}-${index}`;
-                return (
-                  <div key={index} className="action-item">
-                    <input
-                      type="checkbox"
-                      className="action-checkbox"
-                      checked={!!checkedActions[checkKey]}
-                      onChange={() => toggleCheckAction(reel.id, index)}
-                    />
-                    <span className="action-text">{item}</span>
-                    <div className="copy-cluster copy-cluster--end">
-                      {copiedText === `action-${index}` && <span className="copied-label">COPIED</span>}
-                      <button
-                        onClick={() => handleCopy(item, `action-${index}`)}
-                        className="copy-btn"
-                      >
-                        {copiedText === `action-${index}` ? <Check size={14} className="copied-icon" /> : <Copy size={14} />}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {details.tools_or_resources && details.tools_or_resources.length > 0 && (
-          <div className="modal-section">
-            <h3 className="modal-section-title">Referenced Tools & Resources</h3>
-            <div className="tools-container">
-              {details.tools_or_resources.map((tool, idx) => (
-                <div key={idx} className="tool-tag">
-                  <span>{tool}</span>
-                  <div className="copy-cluster">
-                    {copiedText === `tool-${idx}` && <span className="copied-label copied-label--small">COPIED</span>}
-                    <button
-                      onClick={() => handleCopy(tool, `tool-${idx}`)}
-                      className="copy-btn copy-btn--flex"
-                    >
-                      {copiedText === `tool-${idx}` ? <Check size={12} className="copied-icon" /> : <Copy size={12} className="tool-copy-icon" />}
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {reel.raw_transcript && (
-          <div className="modal-section modal-section--tight">
-            <div className="transcript-accordion">
-              <button className="accordion-trigger" onClick={() => setIsTranscriptOpen(!isTranscriptOpen)}>
-                <span className="accordion-label"><FileAudio size={16} /> Voice Transcript</span>
-                <ChevronDown className={`accordion-chevron ${isTranscriptOpen ? 'open' : ''}`} size={16} />
-              </button>
-              {isTranscriptOpen && (
-                <div className="accordion-content">{reel.raw_transcript}</div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {reel.post_caption && (
-          <div className="modal-section modal-section--last">
-            <div className="transcript-accordion">
-              <button className="accordion-trigger" onClick={() => setIsCaptionOpen(!isCaptionOpen)}>
-                <span className="accordion-label"><Info size={16} /> Post Caption / Metadata</span>
-                <ChevronDown className={`accordion-chevron ${isCaptionOpen ? 'open' : ''}`} size={16} />
-              </button>
-              {isCaptionOpen && (
-                <div className="accordion-content">{reel.post_caption}</div>
-              )}
-            </div>
-          </div>
-        )}
+        {notice}
+        <h2 id="detail-title">{reelTitle(reel)}</h2>
+        {core_topic && reel.title && reel.title !== core_topic && <small>{reel.title}</small>}
+        {!done && (waiting ? <p role="status">{reel.status === 'pending' ? 'Queued' : 'Processing'}</p> :
+          reel.status === 'unsupported_format' ? <section>
+            <h3>Unsupported post</h3>
+            <p>No downloadable video was found. Open the original, then paste the caption under Add → Transcript text.</p>
+            <button onClick={e => onRetry(reel.id, e)}>Retry video download</button>
+          </section> :
+          <section role="alert">
+            <h3>Failed</h3><p>{reel.error?.startsWith('Invalid Instagram Reel URL') && reel.url?.includes('/share/')
+              ? 'This share link can now be resolved. Retry to process it.'
+              : reel.error?.split(' Error: ')[0] || 'Could not process this Reel.'}</p>
+            {reel.status === 'cookies_expired' && <p>Refresh Instagram cookies on your PC before retrying.</p>}
+            <button onClick={e => onRetry(reel.id, e)}>Retry</button>
+          </section>)}
+        {key_takeaway && <p className="takeaway">{key_takeaway}</p>}
+        {done && <Source reel={reel} />}
+        {tools.length > 0 && <section><h3>Resources</h3>
+          {tools.map(tool => <div className="detail-row" key={tool}><span>{tool}</span><CopyButton text={tool} /></div>)}
+        </section>}
+        {action_items.length > 0 && <section><h3>Steps</h3>
+          {action_items.map((step, i) => <div className="detail-row" key={i}>
+            <label><input type="checkbox" checked={!!checkedActions[reel.id + '-' + i]}
+              onChange={() => toggleCheckAction(reel.id, i)} /><span>{step}</span></label>
+            <CopyButton text={step} />
+          </div>)}
+        </section>}
+        <footer className="spread">
+          {reel.url && <a href={reel.url} target="_blank" rel="noreferrer">View original <ArrowUpRight size={16} /></a>}
+          <button className="danger" onClick={e => handleDelete(reel.id, e)}><Trash2 size={15} /> Delete</button>
+        </footer>
       </div>
-    </div>
+    </dialog>
   );
 }

@@ -1,20 +1,21 @@
 // Mirrors backend/saved_parser.py (normalize_instagram_url) and main.is_valid_instagram_reel.
 // The worker re-normalizes every URL, but duplicate checks compare these strings: change both together.
 
-const REEL_PATH = /instagram\.com\/(reel|reels|p)\/([A-Za-z0-9_-]+)/;
-const CANONICAL_REEL = /^https?:\/\/(www\.)?instagram\.com\/(?:reel|reels|p)\/[A-Za-z0-9_-]+\/?$/;
+const REEL_PATH = /^https?:\/\/(?:www\.)?instagram\.com\/(reels?|p|share(?:\/(?:reel|p))?)\/([\w-]+)\/?$/;
 
 /** Strip query strings and normalize Instagram reel/post links to https://www.instagram.com/<reel|p>/<id>/. */
 export function normalizeInstagramUrl(url) {
   if (!url) return '';
-  const trimmed = url.trim();
+  const trimmed = url.trim().split(/[?#]/)[0];
   const match = trimmed.match(REEL_PATH);
-  if (match) return `https://www.instagram.com/${match[1] === 'p' ? 'p' : 'reel'}/${match[2]}/`;
-  return trimmed.split('?')[0];
+  if (!match) return trimmed;
+  const [, kind, token] = match;
+  if (kind.startsWith('share')) return 'https://www.instagram.com/' + kind + '/' + token;
+  return 'https://www.instagram.com/' + (kind === 'p' ? 'p' : 'reel') + '/' + token + '/';
 }
 
 export function isValidInstagramReel(url) {
-  return Boolean(url) && CANONICAL_REEL.test(normalizeInstagramUrl(url));
+  return REEL_PATH.test(normalizeInstagramUrl(url));
 }
 
 /** [{url, caption, title}] for every reel in an Instagram saved_posts.json export; photos and repeats dropped. */

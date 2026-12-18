@@ -3,6 +3,16 @@ import { normalizeInstagramUrl, isValidInstagramReel, parseSavedPosts } from '..
 
 // Mirrors backend/saved_parser.py and main.is_valid_instagram_reel: change them together.
 describe('instagramUrl', () => {
+  it('keeps Instagram share tokens for the home worker without treating them as reel IDs', () => {
+    for (const path of ['share/Ab12cD3e4', 'share/reel/Ab12cD3e45']) {
+      const url = 'https://instagram.com/' + path + '/?igsh=tracking';
+      expect(isValidInstagramReel(url)).toBe(true);
+      expect(normalizeInstagramUrl(url)).toBe('https://www.instagram.com/' + path);
+    }
+    expect(isValidInstagramReel('https://fakeinstagram.com/reel/Z')).toBe(false);
+    expect(isValidInstagramReel('https://other.test/instagram.com/share/Ab12cD3e4')).toBe(false);
+  });
+
   it('normalizes reel links to the canonical form', () => {
     expect(normalizeInstagramUrl('https://instagram.com/reels/ABC/?igsh=1')).toBe('https://www.instagram.com/reel/ABC/');
     expect(normalizeInstagramUrl('  https://www.instagram.com/reel/A_b-1  ')).toBe('https://www.instagram.com/reel/A_b-1/');

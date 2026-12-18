@@ -83,7 +83,7 @@ async function fetchTextMatches(query) {
  * transcriptsFailed: the transcript/caption search failed for this query.
  * `scores` and `textIds` only ever hold results for the current query.
  */
-export function useSemanticSearch(query) {
+export function useSemanticSearch(query, libraryVersion = '') {
   const q = query.trim();
   const active = Boolean(supabase) && q.length >= MIN_QUERY_LENGTH;
   const [modelReady, setModelReady] = useState(false);
@@ -117,7 +117,7 @@ export function useSemanticSearch(query) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [q, active, attempt]);
+  }, [q, active, attempt, libraryVersion]);
 
   const current = active && result.query === q;
   const failed = current && result.failed;

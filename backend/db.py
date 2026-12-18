@@ -6,9 +6,8 @@ RLS) and must only ever run on a trusted machine.
 """
 import json
 import os
-import uuid
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Callable, Iterator, Optional, TypeVar, cast
 
 from supabase import create_client, Client
 
@@ -30,17 +29,28 @@ def get_client() -> Client:
     return _client
 
 
-def _chunked(seq: list, size: int):
+Row = dict[str, Any]
+T = TypeVar("T")
+
+
+def _rows(data: object) -> list[Row]:
+    """Validate the JSON boundary before treating a table result as rows."""
+    if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+        raise ValueError("Expected a list of database rows")
+    return cast(list[Row], data)
+
+
+def _chunked(seq: list[T], size: int) -> Iterator[list[T]]:
     """Yield successive size-length slices of a sequence."""
     for i in range(0, len(seq), size):
         yield seq[i:i + size]
 
 
-def _select_newest_first(columns: str, limit: Optional[int] = None, refine=None) -> list:
+def _select_newest_first(columns: str, limit: Optional[int] = None, refine: Callable[[Any], Any] | None = None) -> list[Row]:
     """Select rows newest-first, paging past PostgREST's per-request row cap.
 
     refine, if given, adds filters to each page's query."""
-    rows = []
+    rows: list[Row] = []
     while limit is None or len(rows) < limit:
         last = len(rows) + 999 if limit is None else limit - 1
         query = get_client().table(TABLE).select(columns)
@@ -50,106 +60,39 @@ def _select_newest_first(columns: str, limit: Optional[int] = None, refine=None)
                 .range(len(rows), last).execute().data or [])
         if not page:
             break
-        rows.extend(page)
+        rows.extend(_rows(page))
     return rows
 
 
-def row_to_record(r: dict) -> dict:
-    """Map a raw DB row to the API record shape the frontend expects."""
-    ej = r.get("extracted_json")
-    if isinstance(ej, str):
+def extraction(row: Row) -> Row:
+    """Legacy imports sometimes store the JSON object as a string."""
+    data = row.get("extracted_json")
+    if isinstance(data, str):
         try:
-            ej = json.loads(ej)
-        except (json.JSONDecodeError, TypeError):
-            ej = {}
-    return {
-        "id": r["id"],
-        "url": r.get("url"),
-        "title": r.get("title"),
-        "raw_transcript": r.get("raw_transcript"),
-        "post_caption": r.get("post_caption"),
-        "extracted_json": ej,
-        "created_at": r.get("created_at"),
-        "cluster": r.get("cluster") or "Unclustered",
-        "status": r.get("status") or "done",
-        "error": r.get("error"),
-    }
+            data = json.loads(data)
+        except json.JSONDecodeError:
+            return {}
+    return data if isinstance(data, dict) else {}
 
 
-def other_reels_with_url(url: str, exclude_id: str) -> list:
+def other_reels_with_url(url: str, exclude_id: str) -> list[Row]:
     """[{id, status}] of every row except exclude_id saved under exactly this URL."""
     res = get_client().table(TABLE).select("id, status").eq("url", url).neq("id", exclude_id).execute()
-    return res.data or []
+    return _rows(res.data or [])
 
 
-def get_reel_by_url(url: str) -> Optional[dict]:
-    res = get_client().table(TABLE).select("*").eq("url", url).limit(1).execute()
-    rows = res.data or []
-    return row_to_record(rows[0]) if rows else None
-
-
-def insert_reel(url, title, raw_transcript, post_caption, extracted_json,
-                status="done", source=None, embedding=None, cluster=None) -> dict:
-    row = {
-        "id": str(uuid.uuid4()),
-        "url": url,
-        "title": title,
-        "raw_transcript": raw_transcript,
-        "post_caption": post_caption,
-        "extracted_json": extracted_json,  # dict -> jsonb
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "status": status,
-        "source": source,
-    }
-    if embedding is not None:
-        row["embedding"] = embedding  # list -> pgvector
-    if cluster is not None:
-        row["cluster"] = cluster
-    get_client().table(TABLE).insert(row).execute()
-    return row_to_record(row)
-
-
-def statuses_for_urls(urls: list) -> list:
-    """Return [{url, status, error}] for whichever of the given URLs exist."""
-    rows = []
-    for chunk in _chunked(urls, 100):
-        res = get_client().table(TABLE).select("url", "status", "error").in_("url", chunk).execute()
-        rows.extend(res.data or [])
-    return rows
-
-
-def insert_pending_reels(reels: list, source: str) -> None:
-    """Enqueue parsed [{url, title, caption}] reels as pending rows for the worker."""
-    rows = [
-        {
-            "id": str(uuid.uuid4()),
-            "url": r["url"],
-            "title": r["title"] or f"Reel ({r['url'].split('/reel/')[-1].replace('/', '')})",
-            "raw_transcript": "",
-            "post_caption": r["caption"],
-            "extracted_json": {},
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "status": "pending",
-            "source": source,
-        }
-        for r in reels
-    ]
-    for chunk in _chunked(rows, 50):
-        get_client().table(TABLE).insert(chunk).execute()
-
-
-def reels_for_clustering() -> list:
+def reels_for_clustering() -> list[Row]:
     """Every row as {id, extracted_json, embedding}, with embedding as a list of floats or None."""
-    rows = []
+    rows: list[Row] = []
     for r in _select_newest_first("id, extracted_json, embedding"):
         embedding = r.get("embedding")
         if isinstance(embedding, str):  # PostgREST returns pgvector as text: "[0.1,0.2,...]"
             embedding = json.loads(embedding)
-        rows.append({"id": r["id"], "extracted_json": row_to_record(r)["extracted_json"], "embedding": embedding})
+        rows.append({"id": r["id"], "extracted_json": extraction(r), "embedding": embedding})
     return rows
 
 
-def reels_missing_embedding() -> list:
+def reels_missing_embedding() -> list[Row]:
     """Rows with no search embedding yet, as [{id, extracted_json}]."""
     return _select_newest_first("id, extracted_json", refine=lambda q: q.is_("embedding", "null"))
 
@@ -158,24 +101,24 @@ def set_url(reel_id: str, url: str) -> None:
     get_client().table(TABLE).update({"url": url}).eq("id", reel_id).execute()
 
 
-def set_embedding(reel_id: str, embedding: list) -> None:
+def set_embedding(reel_id: str, embedding: list[float]) -> None:
     get_client().table(TABLE).update({"embedding": embedding}).eq("id", reel_id).execute()
 
 
-def nearest_cluster(embedding: list, min_similarity: float) -> Optional[str]:
+def nearest_cluster(embedding: list[float], min_similarity: float) -> Optional[str]:
     """Cluster of the most similar already-clustered reel at or above min_similarity, else None."""
     c = get_client()
     matches = c.rpc("match_reels", {"query_embedding": embedding, "match_threshold": min_similarity,
                                     "match_count": 10}).execute().data or []
-    ids = [m["id"] for m in matches]  # closest first
+    ids = [m["id"] for m in _rows(matches)]  # closest first
     if not ids:
         return None
     rows = c.table(TABLE).select("id, cluster").in_("id", ids).execute().data or []
-    clusters = {r["id"]: r["cluster"] for r in rows if r.get("cluster")}
+    clusters = {r["id"]: r["cluster"] for r in _rows(rows) if r.get("cluster")}
     return next((clusters[i] for i in ids if i in clusters), None)
 
 
-def set_cluster(reel_ids: list, cluster: Optional[str]) -> None:
+def set_cluster(reel_ids: list[str], cluster: Optional[str]) -> None:
     for chunk in _chunked(reel_ids, 100):
         get_client().table(TABLE).update({"cluster": cluster}).in_("id", chunk).execute()
 
@@ -194,7 +137,7 @@ def delete_reel(reel_id: str) -> bool:
     return bool(res.data)
 
 
-def claim_next_pending() -> Optional[dict]:
+def claim_next_pending() -> Optional[Row]:
     """Atomically claim the oldest pending reel: flip it to 'processing' and
     return the raw row. Returns None if the queue is empty or another worker
     won the claim."""
@@ -207,7 +150,7 @@ def claim_next_pending() -> Optional[dict]:
     rows = res.data or []
     if not rows:
         return None
-    row = rows[0]
+    row = _rows(rows)[0]
     attempt_count = int(row.get("attempt_count") or 0) + 1
     payload = {
         "status": "processing",
@@ -222,11 +165,12 @@ def claim_next_pending() -> Optional[dict]:
     return {**row, **payload}
 
 
-def update_reel_result(reel_id: str, title: str, raw_transcript, post_caption,
-                       extracted_json, status: str = "done", embedding=None, cluster=None,
+def update_reel_result(reel_id: str, title: str | None, raw_transcript: str, post_caption: str | None,
+                       extracted_json: Row, status: str = "done", embedding: list[float] | None = None,
+                       cluster: str | None = None,
                        url: Optional[str] = None) -> None:
     """Write pipeline results back onto an existing (claimed) row; url replaces a raw share link."""
-    payload = {
+    payload: Row = {
         "title": title,
         "raw_transcript": raw_transcript,
         "post_caption": post_caption,
@@ -245,7 +189,7 @@ def update_reel_result(reel_id: str, title: str, raw_transcript, post_caption,
     get_client().table(TABLE).update(payload).eq("id", reel_id).execute()
 
 
-def mark_failed(reel_id: str, error, status: str = "failed") -> None:
+def mark_failed(reel_id: str, error: str, status: str = "failed") -> None:
     """Mark a claimed row with a failure status, recording a truncated error message."""
     get_client().table(TABLE).update({
         "status": status,
@@ -254,17 +198,6 @@ def mark_failed(reel_id: str, error, status: str = "failed") -> None:
         "next_attempt_at": None,
     }).eq("id", reel_id).execute()
 
-
-def retry_reel(reel_id: str) -> bool:
-    """Requeue a terminal failure and reset its retry budget."""
-    res = get_client().table(TABLE).update({
-        "status": "pending",
-        "error": None,
-        "processing_started_at": None,
-        "next_attempt_at": None,
-        "attempt_count": 0,
-    }).eq("id", reel_id).in_("status", list(FAILURE_STATUSES)).execute()
-    return bool(res.data)
 
 def recover_stale_processing(stale_before: datetime) -> int:
     """Return abandoned claims older than stale_before to the queue."""
@@ -284,19 +217,20 @@ def heartbeat() -> None:
         {"id": 1, "last_seen": datetime.now(timezone.utc).isoformat()}).execute()
 
 
-def claim_next_cluster_job() -> Optional[dict]:
+def claim_next_cluster_job() -> Optional[Row]:
     """Atomically claim the oldest pending recompute request, like claim_next_pending."""
     c = get_client()
     rows = (c.table("cluster_jobs").select("*").eq("status", "pending")
             .order("created_at").limit(1).execute().data or [])
     if not rows:
         return None
+    row = _rows(rows)[0]
     payload = {"status": "running", "started_at": datetime.now(timezone.utc).isoformat()}
     upd = (c.table("cluster_jobs").update(payload)
-           .eq("id", rows[0]["id"]).eq("status", "pending").execute())
+           .eq("id", row["id"]).eq("status", "pending").execute())
     if not upd.data:
         return None  # lost the race
-    return {**rows[0], **payload}
+    return {**row, **payload}
 
 
 def finish_cluster_job(job_id: str, status: str, assigned: int = 0, error: Optional[str] = None) -> None:
@@ -325,3 +259,10 @@ def schedule_retry(reel_id: str, error: str, next_attempt_at: datetime) -> None:
         "processing_started_at": None,
         "next_attempt_at": next_attempt_at.astimezone(timezone.utc).isoformat(),
     }).eq("id", reel_id).execute()
+
+
+def queue_snapshot() -> tuple[list[Row], str | None]:
+    """Read only the metadata needed to check the local worker."""
+    rows = _select_newest_first("id,status,source,attempt_count,processing_started_at,next_attempt_at")
+    beats = _rows(get_client().table("worker_status").select("last_seen").eq("id", 1).execute().data)
+    return rows, str(beats[0]["last_seen"]) if beats else None

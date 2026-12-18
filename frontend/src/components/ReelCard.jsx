@@ -1,96 +1,41 @@
-import { RefreshCw, Trash2 } from 'lucide-react';
+import { reelTitle, resourceNames } from '../source';
+import { ChevronRight, RotateCw, Trash2 } from 'lucide-react';
 import { formatDate } from '../formatDate';
+import { FAILURE_STATUSES } from '../queue';
 
-export default function ReelCard({ reel, onSelect, handleDelete, onRetry, checkedActions = {}, related = false }) {
-  const details = reel.extracted_json || {};
-  
-  // Topic fallback
-  const topic = details.core_topic || (reel.status && reel.status !== 'done' ? reel.status : 'REEL');
-  
-  // First tool badge
-  const mainTool = details.tools_or_resources?.[0] || '';
-  
-  // Checklist calculations
-  const totalActions = details.action_items?.length || 0;
-  const completedActions = details.action_items?.filter(
-    (_, i) => checkedActions[`${reel.id}-${i}`]
-  ).length || 0;
-
-  // Status footer labels
-  let statusText = 'INSPECT INDEX →';
-  if (reel.status === 'processing') {
-    statusText = 'PROCESSING →';
-  } else if (reel.status === 'failed') {
-    statusText = 'FAILED →';
-  } else if (reel.status === 'pending') {
-    statusText = 'QUEUED →';
-  } else if (reel.status === 'unsupported_format') {
-    statusText = 'UNSUPPORTED →';
-  } else if (reel.status === 'cookies_expired') {
-    statusText = 'BAD COOKIES →';
-  }
-
-  return (
-    <article 
-      className={`glass glass-interactive reel-card${reel.status && reel.status !== 'done' ? ' reel-card--unfinished' : ''}`}
-      onClick={() => onSelect(reel)}
-    >
-      <div className="card-header">
-        <div className="card-badges">
-          <span className="card-topic-badge">{topic.toUpperCase()}</span>
-          {mainTool && <span className="card-tool-badge">{mainTool}</span>}
-          {related && <span className="related-badge">Related</span>}
-        </div>
-        <div className="card-meta">
-          <span className="card-date">{formatDate(reel.created_at)}</span>
-          <button 
-            className="delete-btn" 
-            title="Delete reel" 
-            onClick={(e) => {
-              e.stopPropagation();
-              handleDelete(reel.id, e);
-            }}
-          >
-            <Trash2 size={14} />
-          </button>
-        </div>
-      </div>
-      
-      <h3 className="card-title">{reel.title || 'Untitled Extraction'}</h3>
-      
-      {reel.status && reel.status !== 'done' ? (
-        <div className="card-processing-status">
-          <div className="status-label">
-            <span className={`status-dot-pulse ${reel.status}`}></span>
-            <span>{reel.status === 'processing' ? 'Processing Reel...' : reel.status === 'pending' ? 'Queued' : 'Failed'}</span>
-          </div>
-          <div className="card-progress-track">
-            <div className={`card-progress-fill ${reel.status}`}></div>
-          </div>
-        </div>
-      ) : (
-        <p className="card-takeaway">{details.key_takeaway || reel.post_caption || 'No description extracted.'}</p>
-      )}
-
-      <div className="card-footer">
-        <span className="read-more-link">
-          {statusText.toUpperCase()}
-        </span>
-        {['failed', 'cookies_expired', 'unsupported_format'].includes(reel.status) && onRetry && (
-          <button
-            className="alt-input-btn card-retry-btn"
-            onClick={(e) => onRetry(reel.id, e)}
-          >
-            <RefreshCw size={12} /> Retry
-          </button>
-        )}
-        {reel.status === 'done' && (
-          <div className="stat-item">
-            <span>{completedActions}/{totalActions || 1} Check</span>
-          </div>
-        )}
-      </div>
-    </article>
-  );
+export function Status({ status }) {
+  if (status === 'unsupported_format') return <span>Unsupported</span>;
+  if (FAILURE_STATUSES.includes(status)) return <span className="failed">Failed</span>;
+  if (status === 'pending' || status === 'processing') return <span className="waiting">{status === 'pending' ? 'Queued' : 'Processing'}</span>;
 }
 
+export default function ReelCard({ reel, onSelect, handleDelete, onRetry, checkedActions = {}, related }) {
+  const { key_takeaway, action_items = [] } = reel.extracted_json || {};
+  const title = reelTitle(reel);
+  const count = action_items.filter((_, i) => checkedActions[reel.id + '-' + i]).length;
+  const tools = resourceNames(reel);
+  return <article className="reel-card" onClick={() => onSelect(reel)}>
+    <div className="result-body">
+      <div className="meta">
+        <Status status={reel.status} />
+        {related && <span className="related-badge">Related</span>}
+        {reel.cluster && reel.cluster !== 'Unclustered' && <span>{reel.cluster}</span>}
+        <time>{formatDate(reel.created_at)}</time>
+      </div>
+      <h3><button className="card-title" onClick={e => { e.stopPropagation(); onSelect(reel); }}>{title}</button></h3>
+      {key_takeaway && <p className="card-takeaway">{key_takeaway}</p>}
+      <div className="meta byline">
+        {reel.title && reel.title !== title && <span>{reel.title}</span>}
+        {tools.slice(0, 2).map(t => <span className="tool" key={t}>{t}</span>)}
+        {tools.length > 2 && <span>+{tools.length - 2}</span>}
+        {action_items.length > 0 && <span>{count}/{action_items.length} steps</span>}
+      </div>
+    </div>
+    <div className="result-actions">
+      {reel.status !== 'unsupported_format' && FAILURE_STATUSES.includes(reel.status) && onRetry &&
+        <button onClick={e => onRetry(reel.id, e)}><RotateCw size={14} /> Retry</button>}
+      <button className="icon danger" title="Delete reel" aria-label={'Delete ' + title} onClick={e => handleDelete(reel.id, e)}><Trash2 size={16} /></button>
+      <ChevronRight size={19} aria-hidden="true" />
+    </div>
+  </article>;
+}

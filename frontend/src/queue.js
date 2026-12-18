@@ -19,9 +19,12 @@ async function insertPending(fields) {
   return rowToRecord(data);
 }
 
-export async function queueReelUrl(rawUrl) {
+export async function queueReelUrl(rawUrl, library = []) {
   const url = normalizeInstagramUrl(rawUrl);
   if (!isValidInstagramReel(url)) throw new Error('Invalid Instagram Reel URL format.');
+  // A failed row can own the clean URL while a later phone share succeeded with a tracking suffix.
+  const completed = library.find(r => r.status === 'done' && normalizeInstagramUrl(r.url) === url);
+  if (completed) return completed;
   const { data: saved, error } = await supabase.from(TABLE).select(REEL_COLUMNS).eq('url', url).limit(1).maybeSingle();
   if (error) throw new Error(`Could not check for an existing reel: ${error.message}`);
   return saved ? rowToRecord(saved) : insertPending({ url, source: 'dashboard' });

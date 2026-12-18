@@ -31,14 +31,14 @@ describe('sign-in gate', () => {
   it('shows the library when signed in', async () => {
     fake.session = OWNER;
     render(<App />);
-    expect(await screen.findByText(/No extractions found/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Your library is empty/i)).toBeInTheDocument();
     expect(screen.queryByLabelText('Email')).toBeNull();
   });
 
   it('returns to login on SIGNED_OUT', async () => {
     fake.session = OWNER;
     render(<App />);
-    await screen.findByText(/No extractions found/i);
+    await screen.findByText(/Your library is empty/i);
     act(() => fake.setSession(null));
     expect(await screen.findByLabelText('Email')).toBeInTheDocument();
   });

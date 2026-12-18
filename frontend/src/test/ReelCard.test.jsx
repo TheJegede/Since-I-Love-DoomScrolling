@@ -17,13 +17,19 @@ describe('ReelCard', () => {
     const onSelect = vi.fn();
     render(<ReelCard reel={doneReel} onSelect={onSelect} handleDelete={() => {}} />);
     expect(screen.getByText('Done Reel')).toBeInTheDocument();
-    expect(screen.getByText('0/2 Check')).toBeInTheDocument();
+    expect(screen.getByText('0/2 steps')).toBeInTheDocument();
     fireEvent.click(screen.getByText('Done Reel'));
     expect(onSelect).toHaveBeenCalledWith(doneReel);
   });
 
-  it('labels every failure status as Failed, never Queued', () => {
-    for (const status of ['unsupported_format', 'cookies_expired', 'failed']) {
+  it('leads with the topic and has no checklist for an empty action list', () => {
+    render(<ReelCard reel={{ ...doneReel, title: 'Video by someone', extracted_json: { core_topic: 'Six colors' } }} />);
+    expect(screen.getByRole('heading')).toHaveTextContent('Six colors');
+    expect(screen.queryByText(/0\//)).toBeNull();
+  });
+
+  it('labels retryable failures as Failed, never Queued', () => {
+    for (const status of ['cookies_expired', 'failed']) {
       const { unmount } = render(<ReelCard reel={{ ...pendingReel, status }} onSelect={() => {}} handleDelete={() => {}} />);
       expect(screen.getByText('Failed')).toBeInTheDocument();
       expect(screen.queryByText('Queued')).toBeNull();
@@ -33,7 +39,7 @@ describe('ReelCard', () => {
 
   it('renders a status placeholder for non-done reels', () => {
     render(<ReelCard reel={pendingReel} onSelect={() => {}} handleDelete={() => {}} />);
-    expect(screen.getByText('PROCESSING →')).toBeInTheDocument();
+    expect(screen.getByText('Processing')).toBeInTheDocument();
     expect(screen.getByText('Queued Reel')).toBeInTheDocument();
   });
 

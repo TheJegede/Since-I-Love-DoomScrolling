@@ -6,12 +6,12 @@ import db
 import main  # importing main loads .env and configures logging
 
 
-def backfill() -> tuple:
+def backfill() -> tuple[int, int]:
     """Embed every row missing an embedding. Returns (updated, skipped)."""
     main._get_embedding_model()  # fail loudly here rather than skip every row
     updated = skipped = 0
     for row in db.reels_missing_embedding():
-        embedding = main.embed_reel(db.row_to_record(row)["extracted_json"])
+        embedding = main.embed_reel(db.extraction(row))
         if embedding is None:
             skipped += 1  # queued/failed reel: nothing extracted to embed
             continue

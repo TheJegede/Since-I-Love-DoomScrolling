@@ -25,7 +25,7 @@ export function useWorkerStatus() {
     const read = async () => {
       const { data, error } = await supabase.from('worker_status').select('last_seen').eq('id', 1).maybeSingle();
       if (!active) return;
-      if (error) return console.error('Could not read worker status', error);
+      if (error) return setStatus({ lastSeen: null, loaded: false, error: true });
       setStatus({ lastSeen: data ? new Date(data.last_seen) : null, loaded: true });
     };
     read();

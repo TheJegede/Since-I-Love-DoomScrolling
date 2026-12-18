@@ -44,12 +44,12 @@ beforeEach(() => {
 describe('App search', () => {
   it('passes the search text to smart search', async () => {
     await searchFor('comedy');
-    expect(useSemanticSearch).toHaveBeenLastCalledWith('comedy');
+    expect(useSemanticSearch).toHaveBeenLastCalledWith('comedy', expect.any(String));
   });
 
   it('shows only exact-word matches, with no status line, when smart search is idle', async () => {
     await searchFor('comedy');
-    expect(cardTitles()).toEqual(['Open mic night']);
+    expect(cardTitles()).toEqual(['Comedy writing']);
     expect(screen.queryByText(/Smart search/)).toBeNull();
     expect(screen.queryByText('Related')).toBeNull();
   });
@@ -57,7 +57,7 @@ describe('App search', () => {
   it('lists meaning matches after exact matches and tags them Related', async () => {
     useSemanticSearch.mockReturnValue(smart({ status: 'ready', scores: new Map([['skit', 0.62]]) }));
     await searchFor('comedy');
-    expect(cardTitles()).toEqual(['Open mic night', 'Airline food roast']);
+    expect(cardTitles()).toEqual(['Comedy writing', 'Stand-up routine']);
     expect(screen.getAllByText('Related')).toHaveLength(1);
     const skitCard = screen.getByText('Airline food roast').closest('article');
     expect(within(skitCard).getByText('Related')).toBeInTheDocument();
@@ -76,7 +76,7 @@ describe('App search', () => {
     useSemanticSearch.mockReturnValue(smart({ status: 'loading' }));
     await searchFor('comedy');
     expect(screen.getByText('Smart search loading… showing exact matches for now')).toBeInTheDocument();
-    expect(cardTitles()).toEqual(['Open mic night']);
+    expect(cardTitles()).toEqual(['Comedy writing']);
   });
 
   it('says smart search is unavailable and offers a retry', async () => {
@@ -84,7 +84,7 @@ describe('App search', () => {
     useSemanticSearch.mockReturnValue(smart({ status: 'error', retry }));
     await searchFor('comedy');
     expect(screen.getByText(/Smart search unavailable — showing exact matches only/)).toBeInTheDocument();
-    expect(cardTitles()).toEqual(['Open mic night']);
+    expect(cardTitles()).toEqual(['Comedy writing']);
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(retry).toHaveBeenCalledTimes(1);
   });
@@ -92,7 +92,7 @@ describe('App search', () => {
   it('ranks transcript matches as word matches and flags a failed transcript search', async () => {
     useSemanticSearch.mockReturnValue(smart({ status: 'ready', textIds: new Set(['ai']), transcriptsFailed: false }));
     await searchFor('heckler');
-    expect(cardTitles()).toEqual(['Prompt tricks']);
+    expect(cardTitles()).toEqual(['AI tools']);
     expect(screen.queryByText('Related')).toBeNull();
 
     useSemanticSearch.mockReturnValue(smart({ status: 'ready', transcriptsFailed: true }));
@@ -102,9 +102,10 @@ describe('App search', () => {
 
   it('disables date ordering only while searching', async () => {
     await searchFor('comedy');
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }));
     expect(screen.getByLabelText('Order by date')).toBeDisabled();
     fireEvent.change(screen.getByLabelText('Search'), { target: { value: '' } });
     expect(screen.getByLabelText('Order by date')).toBeEnabled();
-    expect(cardTitles()).toEqual(['Airline food roast', 'Open mic night', 'Prompt tricks']);
+    expect(cardTitles()).toEqual(['Stand-up routine', 'Comedy writing', 'AI tools']);
   });
 });

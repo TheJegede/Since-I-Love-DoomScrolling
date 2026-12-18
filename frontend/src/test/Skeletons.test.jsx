@@ -3,7 +3,7 @@ import { render } from '@testing-library/react';
 import { Skeleton, TableSkeleton } from '../components/Skeletons';
 
 describe('Skeletons', () => {
-  it('Skeleton renders a shimmer card', () => {
+  it('Skeleton renders a placeholder card', () => {
     const { container } = render(<Skeleton />);
     expect(container.querySelector('.skeleton-card')).toBeTruthy();
   });
