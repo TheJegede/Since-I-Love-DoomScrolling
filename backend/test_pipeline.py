@@ -152,6 +152,30 @@ def test_saved_resources_keep_actual_links_and_remove_invented_ones(monkeypatch)
     assert result.action_items == []
 
 
+@pytest.mark.parametrize("as_array", [False, True])
+def test_extraction_keeps_each_takeaway_without_turning_facts_into_steps(monkeypatch, as_array):
+    from types import SimpleNamespace
+
+    points = ["The free plan allows 10 exports a month.", "Only the paid plan exports SVG files."]
+    transcript = "The free plan allows 10 exports a month. Only the paid plan exports SVG files."
+
+    def reply(**kwargs):
+        system, user = kwargs["messages"]
+        assert "each distinct substantive point" in system["content"]
+        assert "one point per line" in system["content"]
+        assert "Only include steps when the creator explicitly teaches a procedure" in system["content"]
+        assert transcript in user["content"]
+        payload = dict(core_topic="Export plan limits", key_takeaway=points if as_array else "\n".join(points),
+                       action_items=[], tools_or_resources=[])
+        message = SimpleNamespace(content=json.dumps(payload))
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    monkeypatch.setattr(main.groq_client.chat.completions, "create", reply)
+    result = main.extract_structured_json(transcript, "")
+    assert result.model_dump()["key_takeaway"] == "\n".join(points)
+    assert result.action_items == []
+
+
 def test_url_validation_helpers():
     assert main.is_valid_instagram_reel("https://www.instagram.com/reel/C7xY9/")
     assert main.is_valid_instagram_reel("http://instagram.com/reel/abc-123_XYZ/?query=1")

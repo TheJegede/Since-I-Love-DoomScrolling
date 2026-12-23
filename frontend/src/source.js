@@ -3,6 +3,10 @@ export function reelTitle(reel) {
     (reel.status === 'unsupported_format' ? 'Instagram post' : 'Instagram Reel');
 }
 
+export function takeawayPoints(text) {
+  return typeof text === 'string' ? text.split(/\r\n|\r|\n/).map(line => line.trim()).filter(Boolean) : [];
+}
+
 // Only turn addresses present in the source into links. Never infer destinations from tool names.
 export function sourceReferences(...parts) {
   const text = parts.filter(Boolean).join('\n');

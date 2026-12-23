@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Check, Copy, Trash2, X } from 'lucide-react';
-import { reelTitle, resourceNames, sourceReferences } from '../source';
+import { reelTitle, resourceNames, sourceReferences, takeawayPoints } from '../source';
 import { supabase } from '../supabaseClient';
 import { formatDate } from '../formatDate';
 
@@ -68,6 +68,7 @@ export default function ReelModal({ reel, onClose, checkedActions, toggleCheckAc
     return () => el.close?.();
   }, []);
   const { core_topic, key_takeaway, action_items = [] } = reel.extracted_json || {};
+  const takeaways = takeawayPoints(key_takeaway);
   const tools = resourceNames(reel);
   const done = !reel.status || reel.status === 'done';
   const waiting = ['pending', 'processing'].includes(reel.status);
@@ -95,7 +96,12 @@ export default function ReelModal({ reel, onClose, checkedActions, toggleCheckAc
             {reel.status === 'cookies_expired' && <p>Refresh Instagram cookies on your PC before retrying.</p>}
             <button onClick={e => onRetry(reel.id, e)}>Retry</button>
           </section>)}
-        {key_takeaway && <p className="takeaway">{key_takeaway}</p>}
+        {takeaways.length > 0 && <section aria-labelledby="takeaways-heading">
+          <h3 id="takeaways-heading">Key takeaways</h3>
+          {takeaways.length === 1 ? <p>{takeaways[0]}</p> : <ul className="takeaway-points">
+            {takeaways.map((point, index) => <li key={index}>{point}</li>)}
+          </ul>}
+        </section>}
         {done && <Source reel={reel} />}
         {tools.length > 0 && <section><h3>Resources</h3>
           {tools.map(tool => <div className="detail-row" key={tool}><span>{tool}</span><CopyButton text={tool} /></div>)}

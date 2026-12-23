@@ -1,4 +1,4 @@
-import { reelTitle, resourceNames } from '../source';
+import { reelTitle, resourceNames, takeawayPoints } from '../source';
 import { ChevronRight, RotateCw, Trash2 } from 'lucide-react';
 import { formatDate } from '../formatDate';
 import { FAILURE_STATUSES } from '../queue';
@@ -11,6 +11,7 @@ export function Status({ status }) {
 
 export default function ReelCard({ reel, onSelect, handleDelete, onRetry, checkedActions = {}, related }) {
   const { key_takeaway, action_items = [] } = reel.extracted_json || {};
+  const [takeaway] = takeawayPoints(key_takeaway);
   const title = reelTitle(reel);
   const count = action_items.filter((_, i) => checkedActions[reel.id + '-' + i]).length;
   const tools = resourceNames(reel);
@@ -23,7 +24,7 @@ export default function ReelCard({ reel, onSelect, handleDelete, onRetry, checke
         <time>{formatDate(reel.created_at)}</time>
       </div>
       <h3><button className="card-title" onClick={e => { e.stopPropagation(); onSelect(reel); }}>{title}</button></h3>
-      {key_takeaway && <p className="card-takeaway">{key_takeaway}</p>}
+      {takeaway && <p className="card-takeaway">{takeaway}</p>}
       <div className="meta byline">
         {reel.title && reel.title !== title && <span>{reel.title}</span>}
         {tools.slice(0, 2).map(t => <span className="tool" key={t}>{t}</span>)}

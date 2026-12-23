@@ -9,7 +9,7 @@ export default function InsightsTable({ reels, onSelect, handleDelete, relatedId
       <table className="insights-table">
         <thead>
           <tr>
-            <th>Topic</th><th>Cluster</th><th>Key takeaway</th><th>Tools</th><th>Saved</th><th></th>
+            <th>Topic</th><th>Cluster</th><th>Key takeaways</th><th>Tools</th><th>Saved</th><th></th>
           </tr>
         </thead>
         <tbody>
@@ -23,7 +23,7 @@ export default function InsightsTable({ reels, onSelect, handleDelete, relatedId
                   {relatedIds.has(reel.id) && <span className="related-badge">Related</span>}
                 </td>
                 <td><span className="cluster-pill">{reel.cluster || 'Unclustered'}</span></td>
-                <td>{ej.key_takeaway}</td>
+                <td className="table-takeaways">{ej.key_takeaway}</td>
                 <td>{resourceNames(reel).map((t, i) => (
                   <span className="tool-chip" key={i}>{t}</span>
                 ))}</td>

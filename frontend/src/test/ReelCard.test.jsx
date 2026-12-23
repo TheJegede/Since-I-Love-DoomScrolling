@@ -28,6 +28,12 @@ describe('ReelCard', () => {
     expect(screen.queryByText(/0\//)).toBeNull();
   });
 
+  it('previews the first takeaway and leaves the full summary to the detail view', () => {
+    render(<ReelCard reel={{ ...doneReel, extracted_json: { key_takeaway: 'First point\nSecond point' } }} />);
+    expect(screen.getByText('First point')).toBeInTheDocument();
+    expect(screen.queryByText('Second point')).toBeNull();
+  });
+
   it('labels retryable failures as Failed, never Queued', () => {
     for (const status of ['cookies_expired', 'failed']) {
       const { unmount } = render(<ReelCard reel={{ ...pendingReel, status }} onSelect={() => {}} handleDelete={() => {}} />);

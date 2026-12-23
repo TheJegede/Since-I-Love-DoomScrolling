@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import ReelModal from '../components/ReelModal';
+
+vi.mock('../supabaseClient', () => ({ supabase: null }));
 
 const reel = {
   id: 'r1',
@@ -43,9 +45,27 @@ describe('ReelModal', () => {
   it('renders title, takeaway, action items and tools', () => {
     renderModal();
     expect(screen.getByText('My Reel')).toBeInTheDocument();
-    expect(screen.getByText('Automate everything')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Key takeaways' })).toHaveTextContent('Automate everything');
     expect(screen.getByText('Step one')).toBeInTheDocument();
     expect(screen.getByText('Groq')).toBeInTheDocument();
+  });
+
+  it('shows every takeaway before the source, with checkboxes only for steps', () => {
+    renderModal({ reel: {
+      ...reel,
+      raw_transcript: 'The full transcript is here.',
+      extracted_json: {
+        key_takeaway: 'Free plans allow 10 exports.\r\n\r\nSVG exports require a paid plan.',
+        action_items: ['Open the export menu'],
+      },
+    } });
+    const takeaways = screen.getByRole('region', { name: 'Key takeaways' });
+    expect(within(takeaways).getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'Free plans allow 10 exports.', 'SVG exports require a paid plan.',
+    ]);
+    expect(within(takeaways).queryByRole('checkbox')).toBeNull();
+    expect(screen.getByRole('checkbox', { name: 'Open the export menu' })).toBeInTheDocument();
+    expect(takeaways.compareDocumentPosition(screen.getByText('Transcript')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('keeps literal reference lines and only links to URLs present in the source', () => {
